@@ -63,6 +63,41 @@ def verify_ple_order(base, info, ple):
         raise S.ConvertError("PLE source shape differs")
 
 
+# Reproduce the Q6_K quantizer of the original Swift pack (d19a7e37).
+# Later conversion changes can move a rounding tie by one code; use the historical
+# implementation only to verify the old control, never to produce the Q8 candidate.
+def original_q6_k(x: np.ndarray) -> bytes:
+    """Q6_K blocks of 256 over a float32 array (length a multiple of 256): per 16-value group the least-squares
+    scale from the signed-max starting grid, 8-bit group scales against one fp16 super-scale, values re-rounded
+    against the scales as stored. The layout is ggml block_q6_K."""
+    nb = x.size // S.Q6K_BLOCK
+    x = np.ascontiguousarray(x, dtype=np.float32).reshape(nb, 16, 16)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mx = np.take_along_axis(x, np.abs(x).argmax(-1)[..., None], -1)[..., 0]
+        start = np.where(mx != 0, -32.0 / np.where(mx == 0, 1, mx), 0.0)
+        l = np.clip(np.rint(x * start[..., None]), -32, 31)
+        den, num = (l * l).sum(-1), (x * l).sum(-1)
+        scale = np.where(den > 0, num / np.where(den == 0, 1, den), 0.0)
+        smax = np.take_along_axis(scale, np.abs(scale).argmax(-1)[..., None], -1)[..., 0]
+        d = smax / 127.0
+        d16 = d.astype(np.float16)
+        sc = np.clip(np.rint(scale / np.where(d == 0, 1, d)[..., None]), -128, 127)
+        eff = d16.astype(np.float32)[..., None] * sc
+        q = np.where(eff[..., None] != 0, np.rint(x / np.where(eff == 0, 1, eff)[..., None]), 0)
+    q = np.clip(q, -32, 31).astype(np.int32) + 32
+    q = q.reshape(nb, 2, 4, 32)
+    ql = np.empty((nb, 2, 64), np.uint8)
+    ql[..., :32] = (q[:, :, 0] & 15) | ((q[:, :, 2] & 15) << 4)
+    ql[..., 32:] = (q[:, :, 1] & 15) | ((q[:, :, 3] & 15) << 4)
+    qh = (q[:, :, 0] >> 4) | ((q[:, :, 1] >> 4) << 2) | ((q[:, :, 2] >> 4) << 4) | ((q[:, :, 3] >> 4) << 6)
+    out = np.empty((nb, S.Q6K_BYTES), np.uint8)
+    out[:, 0:128] = ql.reshape(nb, 128)
+    out[:, 128:192] = qh.astype(np.uint8).reshape(nb, 64)
+    out[:, 192:208] = sc.astype(np.int8).view(np.uint8).reshape(nb, 16)
+    out[:, 208:210] = d16.view(np.uint8).reshape(nb, 2)
+    return out.tobytes()
+
+
 def verify_dense_source(base, info, dense, name):
     """Check sampled rows in existing pack against BF16 source, with the same layout transform."""
     job = next(dense.jobs(name))
@@ -73,7 +108,16 @@ def verify_dense_source(base, info, dense, name):
     rb = ne0 // 256 * 210 if ty == "Q6_K" else ne0 // 32 * 34
     with open(base.path, "rb") as f:
         for row in sorted({0, ne1 // 2, ne1 - 1}):
-            wanted = C._mat_job((src, ne0, ne1, row, 1, kind, first, ty))
+            if ty == "Q6_K":
+                idx = np.array([row])
+                if kind == "rows":
+                    idx = S.gdn_index(ne1, first)[idx]
+                x = C._source_rows(src, ne0, ne1, idx)
+                if kind == "cols":
+                    x = x[:, S.gdn_index(ne0, 0)]
+                wanted = original_q6_k(x)
+            else:
+                wanted = C._mat_job((src, ne0, ne1, row, 1, kind, first, ty))
             f.seek(base.section("gguf")[0] + info["offset"] + row*rb)
             if wanted != f.read(rb):
                 raise S.ConvertError(f"{name}: source differs from existing {ty} at row {row}")

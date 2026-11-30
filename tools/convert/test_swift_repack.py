@@ -1,15 +1,13 @@
 import json
-import multiprocessing
 from pathlib import Path
 import tempfile
 import unittest
 
 from test_checkpoint import CompleteSetTest, bf16, write_safetensors
 import numpy as np
-import checkpoint as C
 import model_sections as S
 from model_file import ModelFile, ModelWriter
-from swift_repack import PLE, repack
+from swift_repack import PLE, repack, original_q6_k
 
 
 class SwiftRepackTest(unittest.TestCase):
@@ -32,9 +30,7 @@ class SwiftRepackTest(unittest.TestCase):
                 write_safetensors(d / f'embedding-{1-shard}.safetensors', {
                     f'{stem}shard_{shard}.weight': ('BF16', part.shape, bf16(part).tobytes())})
             old = d / 'base.basalt'
-            dense = C.CheckpointDense(C.Checkpoint(d), q6k=True)
-            with multiprocessing.Pool(2) as pool:
-                q6 = b''.join(dense.chunks(name, pool))
+            q6 = original_q6_k(matrix.reshape(-1))
             q8 = S.q8_0(rows.reshape(-1))
             w = ModelWriter(str(old))
             w.add_bytes('experts', b'original expert bytes')

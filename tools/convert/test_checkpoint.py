@@ -122,6 +122,9 @@ class PleBf16Test(unittest.TestCase):
             ck = C.Checkpoint(d)
             self.assertEqual(len(ck.shards), 2)
             self.assertEqual(ck.order, ["lm_head.weight", "model.language_model.embed_tokens.weight"])
+            self.assertIsInstance(C.ple_table(ck), C.PleBf16)
+            with self.assertRaisesRegex(S.ConvertError, "only Q8_0"):
+                C.ple_table(ck, quant="iq4_nl")
             ple = C.PleBf16(ck, chunk_rows=2)
             want = S.q8_0(np.concatenate(arrays).reshape(-1))
             self.assertEqual(ple.rows, 10)

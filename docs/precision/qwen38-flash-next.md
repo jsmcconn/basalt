@@ -21,6 +21,10 @@ build. Geometry: 2560 hidden, 4 hyper-connection streams, 48 layers (36 GDN, 12 
 - **Only one rounding costs measurable quality by default:** the Q6_K dense projections, about 0.006 KLD and 0.3 to 0.6 points of
   top-1 against NVIDIA's precision. Everything else costs about 0.001 or less.
 
+Checkpoint tokenizers retain explicit NFC normalization on ordinary text before BPE; literal-span offsets still
+refer to the raw prompt. A legacy Qwen2 split needs an explicit Qwen3.5 regex override. Tokenizers without
+normalization metadata retain their byte-level behavior.
+
 ## Where each stage rounds
 
 | Stage | Format | Arithmetic |

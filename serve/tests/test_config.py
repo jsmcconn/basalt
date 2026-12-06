@@ -467,6 +467,28 @@ class ThinkingBudget(unittest.TestCase):
                 parse(["--reasoning-budget-tokens", bad])
 
 
+class VisionCacheBudget(unittest.TestCase):
+    def test_vision_cache_budget(self):
+        ap = build_parser()
+        self.assertEqual(ap.parse_args([]).vision_cache_mib, 1024)
+        self.assertEqual(ap.parse_args(["--vision-cache-mib", "4096"]).vision_cache_mib, 4096)
+        self.assertEqual(ap.parse_args(["--vision-cache-mib", "0"]).vision_cache_mib, 0)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ap.parse_args(["--vision-cache-mib", "-1"])
+        self.assertIn("vision-cache-mib", MODEL_OPTIONS)
+
+
+    def test_vision_cache_config_and_cli_precedence(self):
+        cfg = {"engine": {"vision-cache-mib": 2048},
+               "models": [{"model": "a.basalt", "vision-cache-mib": 3072},
+                          {"model": "b.basalt"}]}
+        (a, _, _, _), (b, _, _, _) = model_settings(build_parser(), ["--config", conf(cfg)])
+        self.assertEqual((a.vision_cache_mib, b.vision_cache_mib), (3072, 2048))
+        (a, _, _, _), (b, _, _, _) = model_settings(
+            build_parser(), ["--config", conf(cfg), "--vision-cache-mib", "4096"])
+        self.assertEqual((a.vision_cache_mib, b.vision_cache_mib), (4096, 4096))
+
+
 class SlotContext(unittest.TestCase):
     """Every slot reaches the whole --max-context."""
 

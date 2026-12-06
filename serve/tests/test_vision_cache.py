@@ -80,6 +80,22 @@ class VisionCache(unittest.TestCase):
         combined, counts = v.encode(blobs(names))
         return combined.read_bytes() == SVE * len(names) and counts == [7] * len(names)
 
+    def test_explicit_cache_budget_is_per_instance(self):
+        for v in self.each_path():
+            v.cache_limit_bytes = 2 * len(SVE)
+            self.assertTrue(self.readable(v, ["one", "two", "three"]))
+            self.assertEqual(v.cache_bytes, 2 * len(SVE))
+            self.assertEqual(len(v.cache), 2)
+            self.assertTrue(self.readable(v, ["two", "three"]))
+            v.cache_limit_bytes = 0
+            self.assertTrue(self.readable(v, ["four"]))
+            self.assertEqual(v.cache_bytes, 0)
+
+    def test_engine_vision_reads_configured_budget(self):
+        v = EngineVision({"cache_limit_bytes": 4 << 30})
+        self.addCleanup(shutil.rmtree, v.dir, ignore_errors=True)
+        self.assertEqual(v.cache_limit_bytes, 4 << 30)
+
     def test_a_scratch_file_the_encoder_still_holds_does_not_fail_the_request(self):
         # Windows refuses the unlink while the encoder has the image open (WinError 32): the file is scratch, so the
         # request carries on instead of dying as a dropped connection

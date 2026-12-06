@@ -376,15 +376,18 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
             drop_sidecar_vision(cfg)
         shown = [x for x in cfg["items"] if x not in cfg.get("shared_items", ())]
         shown += sampling_items(sampling_defaults) + [x for x in [vision_item(cfg.get("vision"), cfg)] if x]
+        if cfg.get("vision"):
+            shown.append(f"vision-cache={a.vision_cache_mib}MiB")
         print(model_line(cfg["model_name"], cfg.get("name_width", 0), shown), flush=True)
         for line in cfg["start_lines"]:
             print(line, flush=True)
         if cfg.get("vision"):
-            mode = cfg["vision"].get("mode")
+            vision_cfg = {**cfg["vision"], "cache_limit_bytes": a.vision_cache_mib << 20}
+            mode = vision_cfg.get("mode")
             if mode == "dynamic":
-                vision = EngineVision(cfg["vision"])
+                vision = EngineVision(vision_cfg)
             else:
-                vision = Vision(cfg["vision"], log=cfg.get("log"), env=vision_env(env, mode), start=not multi)
+                vision = Vision(vision_cfg, log=cfg.get("log"), env=vision_env(env, mode), start=not multi)
         if a.lazy and not multi:
             print(tagged("model", "unloaded, the first request loads it"), flush=True)
         has_grammar = known is not None and "--grammar" in known

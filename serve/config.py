@@ -23,7 +23,7 @@ CONFIG_PATHS = ("model", "tokenizer", "image-dir")       # relative to the confi
 # a model entry's own, and what it may also inherit from the top-level "engine"; other server options are the server's
 ENTRY_OPTIONS = frozenset({"model", "alias"})
 MODEL_OPTIONS = frozenset({
-    "gpu", "gpu-mode", "gpu-share", "vision", "vision-exe", "max-running", "kv-pool", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
+    "gpu", "gpu-mode", "gpu-share", "vision", "vision-exe", "vision-cache-mib", "max-running", "kv-pool", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
     "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "temperature", "top-p", "top-k", "min-p",
     "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens"})
 GRAMMAR_DEFAULT = True                      # the `grammar` option when neither the file nor the command line sets it
@@ -636,6 +636,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--vision-exe", metavar="PATH",
                     help="custom path to the basalt-vision executable for a sidecar --vision (cpu or a GPU number); "
                          "default: basalt-vision beside the engine binary")
+    ap.add_argument("--vision-cache-mib", type=budget_count, default=1024, metavar="MIB",
+                    help="encoded image and video cache budget per model in MiB (default 1024; 0 = no retention)")
     ap.add_argument("--image-url-host", action="append", default=[], metavar="HOST[:PORT]", type=image_url_host,
                     help="let requests from other machines name http(s) image URLs on exactly this host (repeatable; "
                          "without a port, 80 and 443). A name must resolve to public addresses; an IP address is "

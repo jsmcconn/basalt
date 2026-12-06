@@ -182,6 +182,7 @@ class Vision:
     cached by content hash."""
 
     mode = "cpu"
+    cache_limit_bytes: int | None = None                 # None uses the shared default
 
     def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True, owns_log: bool = False):
         """`start` false: down until the service restarts it, as an unloaded encoder is."""
@@ -200,6 +201,7 @@ class Vision:
         self.lock = threading.Lock()
         self.cache: dict[str, tuple[Path, int, int, str]] = {}  # LRU cache: file, image tokens, bytes, publish digest
         self.cache_bytes = 0
+        self.cache_limit_bytes = cfg.get("cache_limit_bytes")
         self.pinned: dict[str, int] = {}                # image -> requests using it
         self.videos: dict[str, VideoRows] = {}          # a cached video's groups, beside its cache entry
         self.raw_keys: dict[str, str] = {}              # raw image sha256 -> normalized cache key
@@ -611,8 +613,9 @@ class Vision:
             self.videos.pop(key, None)
 
     def _evict(self) -> None:
+        limit = VISION_CACHE_BYTES if self.cache_limit_bytes is None else self.cache_limit_bytes
         for k in [k for k in self.cache if k not in self.pinned]:
-            if self.cache_bytes <= VISION_CACHE_BYTES:
+            if self.cache_bytes <= limit:
                 break
             path, _, size, _ = self.cache.pop(k)
             _unlink_quietly(path)
@@ -659,6 +662,7 @@ class EngineVision(Vision):
         self.lock = threading.Lock()
         self.cache: dict[str, tuple[Path, int, int, str]] = {}
         self.cache_bytes = 0
+        self.cache_limit_bytes = cfg.get("cache_limit_bytes")
         self.pinned: dict[str, int] = {}
         self.videos: dict[str, VideoRows] = {}
         self.raw_keys: dict[str, str] = {}

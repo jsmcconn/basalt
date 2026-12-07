@@ -35,6 +35,11 @@ checkpoint again with the converter's current rule: the table keeps its place in
 other section is copied byte for byte. `--ple-q q8_0` the same way builds the pack with its table as Q8_0 rows (about 10 GB larger,
 20.3 GiB of RAM with `--ple-io ram`); the other tensors of `gguf` keep their bytes and move with the larger table.
 
+The downstream converter also accepts `--ple-q bf16` with `--splice` and the matching
+original BF16 checkpoint. It copies the n-gram shards in numeric order, without
+rounding any values, and refuses scaled or non-BF16 sources. The 160,003,584 rows
+of 128 values occupy 40,960,917,504 bytes. No native engine change is needed.
+
 ## Sections
 
 - `experts`, `experts.layout`: 256 routed experts per layer, NVFP4 blobs ending in an FP32 tail `{s_gate, s_up, s_down, 0}`. The

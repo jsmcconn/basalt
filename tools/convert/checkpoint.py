@@ -1394,6 +1394,8 @@ def ple_table(ck: Checkpoint, dim: int, quant: str = "q8_0", layer: int | None =
         if ck.t and any("ngram_embedding.weight_scale" in k and not k.endswith("weight_scale_2") for k in ck.t) \
                 and not any(k.endswith("ngram_embedding.weight_scale_2") for k in ck.t):
             raise S.ConvertError("several PLE layers with FP8 n-gram tables are not supported")
+    if quant == "bf16" and any(k.endswith(("ngram_embedding.weight_scale", "ngram_embedding.weight_scale_2")) for k in ck.t):
+        raise S.ConvertError("BF16 PLE requires the original unscaled BF16 table")
     if any(k.endswith("ngram_embedding.weight_scale_2") for k in ck.t):
         return PleNvfp4(ck, dim=dim)
     if not any(k.endswith("ngram_embedding.weight_scale") for k in ck.t) \
@@ -1457,12 +1459,12 @@ class PleNvfp4:
 
 class PleFloat:
     """The n-gram table of a checkpoint that stores it as BF16 or F32 shards (`...ngram_embedding.shard_K.weight`, rows
-    of one head's width) or as one `...ngram_embedding.weight`, as rows of `quant` (Q8_0 or IQ4_NL) rounded once from
-    the values."""
+    of one head's width) or as one `...ngram_embedding.weight`, as Q8_0 or IQ4_NL rows rounded once from the values,
+    or exact BF16 rows from a BF16 source."""
 
     def __init__(self, ck: Checkpoint, dim: int, chunk_rows: int = 65536, quant: str = "q8_0"):
-        if quant not in S.PLE_ROW_BLOCK_BYTES:
-            raise S.ConvertError(f"{quant}: the PLE is iq4_nl or q8_0")
+        if quant != "bf16" and quant not in S.PLE_ROW_BLOCK_BYTES:
+            raise S.ConvertError(f"{quant}: the PLE is iq4_nl, q8_0 or bf16")
         if dim % 32:
             raise S.ConvertError(f"PLE rows of {dim} values are not whole blocks of 32")
         self.chunk_rows, self.dim, self.quant = chunk_rows, dim, quant
@@ -1478,13 +1480,21 @@ class PleFloat:
             _, _, dt, shape, _ = ck.t[found[i]]
             if dt not in ("BF16", "F32") or len(shape) != 2 or shape[1] != dim:
                 raise S.ConvertError(f"{found[i]} is {dt} {shape}, expected BF16 or F32 rows of {dim}")
+            if quant == "bf16" and dt != "BF16":
+                raise S.ConvertError(f"{found[i]}: exact BF16 PLE requires original BF16 values, not {dt}")
             self.shards.append((ck.t[found[i]][0], ck.t[found[i]][1], dt, shape[0]))
         self.paths = sorted({sh[0] for sh in self.shards})
         self.rows = sum(sh[3] for sh in self.shards)
-        self.nbytes = self.rows * (dim // 32 * S.PLE_ROW_BLOCK_BYTES[quant])
-        self.type_name, self.type_id = S.PLE_TYPES[quant]
-        self.conversion = {"src_type": "BF16/F32", "dst_type": self.type_name,
-                           "method": f"{self.type_name} {S.PLE_FP8_METHOD[quant]} from the stored values"}
+        if quant == "bf16":
+            self.nbytes = self.rows * dim * 2
+            self.type_name, self.type_id = "BF16", 30
+            self.conversion = {"src_type": "BF16", "dst_type": "BF16",
+                               "method": "numeric shard order, original BF16 bytes unchanged"}
+        else:
+            self.nbytes = self.rows * (dim // 32 * S.PLE_ROW_BLOCK_BYTES[quant])
+            self.type_name, self.type_id = S.PLE_TYPES[quant]
+            self.conversion = {"src_type": "BF16/F32", "dst_type": self.type_name,
+                               "method": f"{self.type_name} {S.PLE_FP8_METHOD[quant]} from the stored values"}
 
     def jobs(self):
         for path, off, dt, rows in self.shards:
@@ -1493,11 +1503,22 @@ class PleFloat:
                 yield (str(path), off + r * self.dim * w, dt, min(self.chunk_rows, rows - r), self.dim, self.quant)
 
     def chunks(self, pool, depth: int = 16):
-        yield from bounded_imap(pool, _ple_float_job, self.jobs(), depth)
+        if self.quant == "bf16":  # exact rows need no rounding or multiprocessing transfer
+            for job in self.jobs():
+                yield _ple_float_job(job)
+        else:
+            yield from bounded_imap(pool, _ple_float_job, self.jobs(), depth)
 
 
 def _ple_float_job(args):
     path, off, dt, rows, dim, quant = args
+    if quant == "bf16":
+        if dt != "BF16":
+            raise S.ConvertError("exact BF16 PLE requires original BF16 rows")
+        raw = np.fromfile(path, dtype="<u2", count=rows * dim, offset=off)
+        if raw.size != rows * dim or ((raw & 0x7f80) == 0x7f80).any():
+            raise S.ConvertError("the BF16 n-gram table is truncated or holds a non-finite value")
+        return raw.tobytes()
     if dt == "BF16":
         x = S._bf16_to_f32(np.fromfile(path, dtype="<u2", count=rows * dim, offset=off))
     else:

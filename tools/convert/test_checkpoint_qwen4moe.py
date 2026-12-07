@@ -229,6 +229,21 @@ class Qwen4MoeCheckpointTest(unittest.TestCase):
         want = b"".join(S.iq4_nl(self.v[L + f"shard_{i}.weight"].reshape(-1)) for i in range(s.ple_parts))
         self.assertEqual(got, want)
 
+    def test_ple_table_keeps_exact_bf16(self):
+        s = self.spec
+        ple = C.ple_table(self.ck, s.ple_head_dim, quant="bf16")
+        self.assertEqual((ple.type_name, ple.type_id, ple.nbytes),
+                         ("BF16", 30, s.ple_rows(0) * s.ple_head_dim * 2))
+        got = b"".join(ple.chunks(None))
+        L = PREFIX + "layers.0.ple.ple_embedding.ngram_embedding."
+        want = b"".join(bf16(self.v[L + f"shard_{i}.weight"]).tobytes() for i in range(s.ple_parts))
+        self.assertEqual(got, want)
+
+    def test_ple_exact_bf16_rejects_other_source_formats(self):
+        self.ck.t[PREFIX + "layers.0.ple.ple_embedding.ngram_embedding.weight_scale"] = None
+        with self.assertRaisesRegex(S.ConvertError, "original unscaled BF16 table"):
+            C.ple_table(self.ck, self.spec.ple_head_dim, quant="bf16")
+
 
 class Bf16ExpertsTest(unittest.TestCase):
     """A BF16 checkpoint's experts are quantized to NVFP4 by the converter: the same blobs from per-expert matrices and
@@ -635,7 +650,7 @@ class DenseInt8Test(unittest.TestCase):
                 self.assertEqual(s.read(name), a.read(name), name)
             self.assertTrue(s.verify("gguf") and s.verify("meta"))
             # another row format: the table's record changes, every other tensor keeps its bytes
-            for q in ("q8_0",):
+            for q in ("q8_0", "bf16"):
                 built, other = Path(tmp) / f"{q}.basalt", Path(tmp) / f"{q}-spliced.basalt"
                 self.convert(tmp, "--checkpoint", d, "--out", built, "--ple-q", q)
                 self.convert(tmp, "--splice", fresh, "--ple-q", q, "--checkpoint", d, "--out", other)

@@ -251,6 +251,19 @@ def _expert_job(args):
     return b"".join(out)
 
 
+def _expert_q8_job(args):
+    """The original BF16 expert matrices as Q8_0 blocks in gate/up/down order."""
+    entries, n = args
+    parts = []
+    for e in range(n):
+        for ent in entries[e]:
+            x = _source_matrix(ent)
+            if isinstance(x, str):
+                return x
+            parts.append(S.q8_0(x))
+    return b"".join(parts)
+
+
 bounded_imap = S.bounded_imap
 STATS_PRIOR = 16       # routed tokens' worth of the layer's mean statistics added to each expert's own
 
@@ -308,7 +321,7 @@ class CheckpointExperts:
 
     ROLES = ("gate_proj", "up_proj", "down_proj")
 
-    def __init__(self, ck: Checkpoint, stats: str | None = None, device: str = "cpu", batch: int = 32):
+    def __init__(self, ck: Checkpoint, stats: str | None = None, device: str = "cpu", batch: int = 32, quant: str = "nvfp4"):
         tc = ck.text
         self.ck = ck
         self.n_layers, self.n_expert = int(tc["num_hidden_layers"]), int(tc["num_experts"])
@@ -316,6 +329,14 @@ class CheckpointExperts:
         shapes = {"gate_proj": (ff, h), "up_proj": (ff, h), "down_proj": (h, ff)}
         self.blob = 2 * ff * S.nvfp4_row_bytes(h) + h * S.nvfp4_row_bytes(ff) + S.NVFP4_TAIL
         self.gu_type = self.d_type = NVFP4
+        self.quant = quant
+        if quant not in ("nvfp4", "q8_0"):
+            raise S.ConvertError(f"unsupported expert quant: {quant}")
+        if quant == "q8_0":
+            if h % 32 or ff % 32 or stats is not None or device != "cpu":
+                raise S.ConvertError("Q8_0 experts need whole 32-value blocks, CPU rounding and no NVFP4 calibration")
+            self.blob = 3 * h * ff // 32 * 34
+            self.gu_type = self.d_type = 8
         known = {f"{r}.{k}" for r in self.ROLES for k in ("weight", "weight_scale", "weight_scale_2", "input_scale",
                                                           "weight_scale" + CSF_FIXED, "weight_scale" + CSF_EXC,
                                                           "weight_scale_inv")}
@@ -328,6 +349,8 @@ class CheckpointExperts:
         self.quantized = self._bf16_source(shapes)
         self.source_form = None if not self.quantized else \
             "fp8" if any(ex[r][0] == "fp8b" for ex in self.quantized[0] for r in self.ROLES) else "bf16"
+        if quant == "q8_0" and self.source_form != "bf16":
+            raise S.ConvertError("Q8_0 experts require the original BF16 checkpoint")
         for l in range(self.n_layers):
             layer = []
             for e in range(self.n_expert):
@@ -445,6 +468,9 @@ class CheckpointExperts:
                 + ": matrix scale amax / (6 * 448), " + rule)
 
     def layout_text(self) -> bytes:
+        if self.quant == "q8_0":
+            head = "# experts v5: layer gu_type d_type offset blob_bytes (n_expert %d, total %d)\n" % (self.n_expert, self.total)
+            return (head + "".join("%d %d %d %d %d\n" % x for x in self.layout)).encode("utf-8")
         return S.nvfp4_layout_text(self.n_expert, self.total, self.layout)
 
     def jobs(self, group: int):
@@ -462,7 +488,8 @@ class CheckpointExperts:
         if self.device == "cuda":
             yield from self._cuda_chunks(pool)
             return
-        for b in bounded_imap(pool, _expert_job, self.jobs(group or 32), depth):
+        fn = _expert_q8_job if self.quant == "q8_0" else _expert_job
+        for b in bounded_imap(pool, fn, self.jobs(group or (4 if self.quant == "q8_0" else 32)), depth):
             if isinstance(b, str):
                 raise S.ConvertError(b)
             yield b
@@ -605,7 +632,7 @@ class CheckpointDense:
     `bytes(name)` the stored bytes of a float tensor and `chunks(name, pool)` the streamed bytes of a quantized one.
     `where` and `bytes` are what model_sections.Dense reads."""
 
-    def __init__(self, ck: Checkpoint, q6k: bool = True, require_complete: bool = True):
+    def __init__(self, ck: Checkpoint, q6k: bool = True, require_complete: bool = True, embedding_bf16: bool = False):
         tc = ck.text
         self.ck, self.q6k = ck, q6k
         self.gdn = (int(tc["linear_num_key_heads"]), int(tc["linear_num_value_heads"]), int(tc["linear_key_head_dim"]))
@@ -636,6 +663,10 @@ class CheckpointDense:
             qsrc, how = self._source(k, dt, shape, f32=rule[1] == "F32")
             name = f"blk.{m.group(1)}.{rule[0]}" if m else rule[0]
             ty, transform = rule[1], rule[2]
+            if embedding_bf16 and name == "token_embd.weight":
+                if dt != "BF16":
+                    raise S.ConvertError("exact token embedding requires original BF16 values")
+                ty = "BF16"
             if transform in ("conv", "gconv"):
                 if len(shape) != 3 or shape[1] != 1:
                     raise S.ConvertError(f"{k}: a conv weight of shape {shape}")

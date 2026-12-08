@@ -64,3 +64,15 @@ from `hc8` int8 copies, the head from the GGUF `output.weight`, the dense projec
 once at load and never by window size.
 
 How each stage rounds and what it costs in quality: [precision](../precision/qwen4-35b-a3b.md).
+
+### Higher-bit experts (downstream converter)
+
+For an original BF16 MoE checkpoint, `--expert-q q8_0 --ple-q bf16`
+stores the routed experts, dense projections and head as Q8_0;
+the token embedding and n-gram rows are exact BF16. The other float tensors follow the stock
+converter's rules, including BF16 hyper-connection matrices and their
+int8 decode copies. The expert layout is v5, with no NVFP4 scale tail.
+With `--sections-from PACK` from the matching original checkpoint, the
+vision and DFlash 2 sections are reused and MTP is rebuilt from the
+original MTP weights. The native runtime is unchanged. Loading and actual
+context capacity depend on the memory layout and supported kernels.

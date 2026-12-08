@@ -1129,26 +1129,30 @@ def from_checkpoint(a) -> None:
         die(f"missing input: {src}")
     base = ModelFile(str(src)) if src is not None else None
     base_meta = json.loads(base.read("meta")) if base is not None else {}
-    q6k = not a.dense_q8_0
+    high_quality = a.expert_q == "q8_0"
+    q6k = not (a.dense_q8_0 or high_quality)
     try:
         ck = C.Checkpoint(a.checkpoint)
         is_dense = ck.text.get("model_type") in Q4.DENSE_TYPES      # the dense architecture: a gated MLP, no routed experts
         if is_dense and base is not None:
             die("a dense qwen4 checkpoint takes no BASE: it has no drafter or vision sections to copy")
-        experts = None if is_dense else C.CheckpointExperts(ck, a.expert_stats, a.expert_device, a.expert_batch)
-        dense_src = C.CheckpointDense(ck, q6k)
+        if high_quality and is_dense:
+            die("Q8_0 expert quant requires a MoE checkpoint")
+        experts = None if is_dense else C.CheckpointExperts(ck, a.expert_stats, a.expert_device, a.expert_batch,
+                                                         quant=a.expert_q)
+        dense_src = C.CheckpointDense(ck, q6k, embedding_bf16=high_quality)
         dense_i8 = C.DenseInt8(dense_src, a.dense_i8_scale) if a.dense_i8 else None
         # --dense-i8 only: the int8 copy is the only one; the projections it stands in for leave gguf
         dropped = set(dense_i8.replaced) if a.dense_i8 == "only" else set()
         # a pack made with a BASE has Flash-Next's n-gram row width; one made from the checkpoint alone has the config's
         # a Qwen4-MoE config may have no per-layer embeddings, or several layers with one n-gram table each
         ple_layers = sorted({int(m.group(1)) for k in ck.t for m in [re.match(r"model\.language_model\.layers\.(\d+)\.ple\.key_proj\.weight$", k)] if m})
-        ple_dim = S.PLE_DIM if base is not None else Q4.Spec.from_text_config(ck.text).ple_head_dim
+        ple_dim = S.PLE_DIM if base is not None and not high_quality else Q4.Spec.from_text_config(ck.text).ple_head_dim
         ples = [C.ple_table(ck, ple_dim, quant=a.ple_q or "q8_0", layer=l if len(ple_layers) > 1 else None) for l in ple_layers]
         if len(ples) > 1 and base is not None:
             die("a BASE has one n-gram table")
         kv = C.model_kv(ck, 18 if q6k else 7, a.name)
-        dense = S.Dense(dense_src, False)
+        dense = S.Dense(dense_src, False, only=lambda n: not high_quality or n != "token_embd.weight")
     except (S.ConvertError, Q4.SpecError) as e:
         die(str(e))
     if base is not None:
@@ -1160,11 +1164,14 @@ def from_checkpoint(a) -> None:
                 f"of {experts.n_expert}")
         if base_meta.get("gguf_kv", {}).get("tokenizer.ggml.tokens") != kv["tokenizer.ggml.tokens"]:
             die(f"{src}'s vocabulary differs from the checkpoint's; its drafter and vision sections would not fit")
+        if high_quality and base_meta.get("checkpoint", {}).get("config_sha256") != hashlib.sha256(
+                (ck.dir / "config.json").read_bytes()).hexdigest():
+            die("Q8_0 expert conversion requires a BASE built from the same checkpoint configuration")
     # without a BASE the vision tower comes from the checkpoint, when it has one (--no-vision leaves it out)
     vision = base is None and "model.visual.patch_embed.proj.weight" in ck.t and not a.no_vision
     # and the drafter from its mtp.* tensors (the draft layer's sections at the model's widths)
     ck_mtp = None
-    if base is None and not is_dense and any(n.startswith("mtp.") for n in ck.t):
+    if (base is None or high_quality) and not is_dense and any(n.startswith("mtp.") for n in ck.t):
         try:
             ck_mtp = C.CheckpointMtp(ck)
         except S.ConvertError as e:
@@ -1209,7 +1216,8 @@ def from_checkpoint(a) -> None:
             tensor_offsets = dict(zip(names, offs))
             tuned_sha = None
             for name in (base.names() if base is not None else ()):
-                if name.startswith(("mtp/", "vision/")):
+                if (name.startswith("vision/") or (name.startswith("mtp/") and ck_mtp is None)
+                        or (high_quality and name == "dflash2")):
                     off, size = base.section(name)
                     if name == "mtp/dense" and a.mtp_dense:
                         tuned = Path(a.mtp_dense)
@@ -1240,7 +1248,8 @@ def from_checkpoint(a) -> None:
                                "from": "checkpoint model.visual.* (projector qwen3vl_merger)"}
             job.hc8()
             for name, _, _, digest in w.entries:
-                if base is not None and name in base.sections and name.startswith(("mtp/", "vision/")) \
+                if base is not None and name in base.sections and (name.startswith("vision/") or
+                        (name.startswith("mtp/") and ck_mtp is None) or (high_quality and name == "dflash2")) \
                         and not (name == "mtp/dense" and a.mtp_dense) \
                         and digest != base.sections[name][2]:
                     die(f"section {name}: the copy's SHA-256 differs from {src}'s")
@@ -1264,6 +1273,8 @@ def from_checkpoint(a) -> None:
             }
             for k in ("mtp", "vision"):
                 meta[k] = base_meta.get(k)
+            if high_quality and "dflash2" in base_meta:
+                meta["dflash2"] = base_meta["dflash2"]
             if dense_i8 is not None:
                 meta["dense_i8"] = dense_i8.record(a.dense_i8 == "only")
             if vision:
@@ -1296,6 +1307,16 @@ def from_checkpoint(a) -> None:
                     "path": src.name, "size": src.stat().st_size,
                     "fingerprint_sha256_first_last_64mib_and_size": fingerprint(src),
                     "copied": [n for n in base.names() if n.startswith(("mtp/", "vision/"))]}}
+            if high_quality:
+                meta["checkpoint"]["dense"]["token_embedding"] = "original BF16 bytes"
+                meta["checkpoint"]["experts"] = {
+                    "format": "q8_0", "source": "weight (original BF16)",
+                    "repack": "ggml reference Q8_0 blocks of 32, fp16 amax/127 scales",
+                    "tail": None}
+                if base is not None:
+                    meta["checkpoint"]["sections_from"]["copied"] = [
+                        n for n in base.names() if n.startswith("vision/") or
+                        (n.startswith("mtp/") and ck_mtp is None) or n == "dflash2"]
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         w.close()
         ok = True
@@ -1614,6 +1635,8 @@ def main():
     ap.add_argument("--compat-bf16", action="store_true",
                     help="convert small projections stored in another form to BF16 (rounds)")
     ap.add_argument("--no-vision", action="store_true")
+    ap.add_argument("--expert-q", choices=("nvfp4", "q8_0"), default="nvfp4",
+                    help="Qwen4 BF16 checkpoint: routed experts as NVFP4 (default) or Q8_0; Q8_0 also uses Q8_0 dense projections")
     ap.add_argument("--expert-stats", metavar="STATS.npz",
                     help="round each routed expert to NVFP4 against its inputs' statistics (tools/convert/"
                          "qwen4_expert_stats.py; see checkpoint.expert_stats): mean squares weigh each column's error, "
@@ -1688,6 +1711,9 @@ def main():
     ap.add_argument("--dry-run", action="store_true",
                     help="with --gguf: print every section's offset and size and write nothing")
     a = ap.parse_args()
+    if a.expert_q == "q8_0" and (not a.checkpoint or a.splice or a.into or a.exl3 or a.gguf
+            or not Path(a.checkpoint).is_dir() or checkpoint_model_type(Path(a.checkpoint)) not in Q4.TEXT_TYPES):
+        ap.error("--expert-q q8_0 takes a Qwen4 BF16 checkpoint")
     if a.ngram_from_base and not a.exl3:
         ap.error("--ngram-from-base needs --exl3")
     if a.exl3 and (a.verify or a.dspark or a.dfly or a.into or a.undo_dir or a.roll_back or a.requant_dense_q6k

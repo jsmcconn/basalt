@@ -273,6 +273,27 @@ class Bf16ExpertsTest(unittest.TestCase):
         tail = np.frombuffer(per[ex.blob * 2 - S.NVFP4_TAIL:ex.blob * 2], "<f4")
         self.assertEqual(tail[1], s2)
 
+    def test_q8_experts_have_no_scale_tail_and_preserve_matrix_order(self):
+        for source in ("bf16", "fused"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                spec, vals = build(d, experts=source)
+                ex = C.CheckpointExperts(C.Checkpoint(d), quant="q8_0")
+                with multiprocessing.Pool(2) as pool:
+                    actual = b"".join(ex.chunks(pool, group=spec.experts))
+                expected = b"".join(S.q8_0(vals[f"{PREFIX}layers.{l}.mlp.experts.{e}.{r}.weight"])
+                                    for l in range(spec.layers) for e in range(spec.experts)
+                                    for r in ("gate_proj", "up_proj", "down_proj"))
+                self.assertEqual(actual, expected)
+                self.assertEqual(len(actual), ex.total)
+                self.assertEqual(ex.layout[0][1:3], (8, 8))
+                self.assertTrue(ex.layout_text().startswith(b"# experts v5:"))
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            build(d)
+            with self.assertRaisesRegex(S.ConvertError, "original BF16"):
+                C.CheckpointExperts(C.Checkpoint(d), quant="q8_0")
+
     def test_expert_stats_weigh_each_column(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -484,6 +505,38 @@ class StandalonePackTest(unittest.TestCase):
             ple = meta["tensors"]["per_layer_token_embd.weight"]
             self.assertEqual(ple["shape"], [spec.ple_head_dim, spec.ple_rows(0)])
             self.assertEqual(meta["tensors"]["blk.3.attn_q.weight"]["shape"], [spec.hidden, spec.q_rows])
+
+
+    def test_q8_pack_uses_q8_projections_and_exact_ple(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d, out = Path(tmp) / "ck", Path(tmp) / "pack.basalt"
+            d.mkdir()
+            spec, vals = build(d, experts="fused")
+            tokenizer_files(d, spec.vocab)
+            run = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "convert.py"), "--checkpoint", str(d),
+                                  "--expert-q", "q8_0", "--ple-q", "bf16", "--out", str(out), "--workers", "2"],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+            mf = ModelFile(str(out))
+            meta = json.loads(mf.read("meta"))
+            self.assertEqual(meta["checkpoint"]["experts"]["format"], "q8_0")
+            self.assertEqual(meta["tensors"]["blk.3.attn_q.weight"]["type"], "Q8_0")
+            emb = meta["tensors"]["token_embd.weight"]
+            self.assertEqual(emb["type"], "BF16")
+            with out.open("rb") as f:
+                f.seek(mf.section("gguf")[0] + emb["offset"])
+                self.assertEqual(f.read(emb["bytes"]), bf16(vals[PREFIX + "embed_tokens.weight"]).tobytes())
+            ple = meta["tensors"]["per_layer_token_embd.weight"]
+            self.assertEqual(ple["type"], "BF16")
+            self.assertEqual(ple["bytes"], spec.ple_rows(0) * spec.ple_head_dim * 2)
+            copied = Path(tmp) / "with-base.basalt"
+            run = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "convert.py"), "--checkpoint", str(d),
+                                  "--expert-q", "q8_0", "--ple-q", "bf16", "--sections-from", str(out),
+                                  "--out", str(copied), "--workers", "2"], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+            mf2 = ModelFile(str(copied))
+            self.assertEqual(mf.sections["experts"][2], mf2.sections["experts"][2])
+            self.assertEqual(mf.sections["gguf"][2], mf2.sections["gguf"][2])
 
 
 class DenseInt8Test(unittest.TestCase):

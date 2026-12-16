@@ -54,7 +54,7 @@ int main() {
         CHECK(stq.step_prompt() == kStepPrompt);
         stq.stq_peer = true;
         CHECK(!stq.borrow_for_tail(512) && stq.borrow_for_tail(513));
-        CHECK(stq.step_prompt() < kMinChunk);
+        CHECK(stq.step_prompt() == 63 && stq.step_prompt() + 1 == kStqPeerMinTokens);
         const uint64_t full = chunk_bytes(stq, stq.max_chunk(), kLong) + kMargin;
         CHECK(plan_chunk(stq, full, kMargin, kLong, stq.max_chunk()).chunk == kStqPeerChunk);
         CHECK(plan_chunk(stq, full - 1, kMargin, kLong, stq.max_chunk()).chunk == kMaxChunk);

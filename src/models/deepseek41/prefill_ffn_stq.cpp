@@ -12,7 +12,7 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, const int32_t* id
     const int tl = il - tier_lo_;
     // --gpu-mode peer: a long chunk hands the second card its own experts and a priced share of the RAM ones;
     // under ~64 tokens the per-layer x-copy and row returns cost more than the parallel products save
-    StqPeerPrefill* const sp = T >= 64 ? stq_peer_for(tl) : nullptr;
+    StqPeerPrefill* const sp = T >= prefillp::kStqPeerMinTokens ? stq_peer_for(tl) : nullptr;
     if (ids_staged_layer_ == il && ids_staged_tokens_ == T) {
         cudaEventSynchronize(ids_ev_out_);
         ids_staged_layer_ = -1;

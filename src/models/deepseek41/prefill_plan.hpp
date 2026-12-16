@@ -14,6 +14,7 @@ namespace basalt::models::deepseek41::prefillp {
 constexpr int kMaxChunk = 16384;
 // Amortize streaming the routed weights over more rows when the peer shares STQ prefill.
 constexpr int kStqPeerChunk = 2 * kMaxChunk;
+constexpr int kStqPeerMinTokens = 64;   // shorter reads cannot split expert traffic across the two links
 constexpr int kHomeChunk = 8192;                   // the chunk a prompt keeps at the full context beside a tier's homes
 constexpr int kMinChunk = 256;
 constexpr int kGridChunk = 4096;                   // the canonical grid of a slot's prompt reads: its chunks end at multiples of it
@@ -58,7 +59,7 @@ struct Dims {
     uint64_t stq_dq_bytes = 0;        // double-buffered FP16 dequant weights + cuBLAS room for STQ/EXL3 packs (0 otherwise)
     bool stq_peer = false;
     int max_chunk() const { return stq_peer ? kStqPeerChunk : kMaxChunk; }
-    int step_prompt() const { return stq_peer ? 112 : kStepPrompt; }
+    int step_prompt() const { return stq_peer ? kStqPeerMinTokens - 1 : kStepPrompt; }
     bool borrow_for_tail(int tokens) const { return stq_peer && tokens > kShortChunk / 2; }
 };
 

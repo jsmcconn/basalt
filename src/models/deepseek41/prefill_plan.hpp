@@ -60,7 +60,7 @@ struct Dims {
     bool stq_peer = false;
     int max_chunk() const { return stq_peer ? kStqPeerChunk : kMaxChunk; }
     int step_prompt() const { return stq_peer ? kStqPeerMinTokens - 1 : kStepPrompt; }
-    bool borrow_for_tail(int tokens) const { return stq_peer && tokens > kShortChunk / 2; }
+    bool borrow_for_tail(int tokens) const { return stq_peer && tokens > kMinChunk; }
 };
 
 /// Device bytes that grow with the chunk: streams and scratch rows, router outputs, the expert inputs, the experts' rows

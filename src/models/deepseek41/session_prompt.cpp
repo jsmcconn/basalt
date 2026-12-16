@@ -39,7 +39,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         }
         {
             // Avoid multiple expert passes over medium tool results when the standing
-            // short workspace fits only 512 tokens. Borrow just the missing tier segments.
+            // short workspace fits only the minimum chunk. Borrow just the missing tier segments.
             const bool borrow = dims.borrow_for_tail(plan_tokens);
             if (borrow || plan_tokens > prefillp::kShortPrompt) release_short_prompt();
             open_prompt_path(plan_tokens);

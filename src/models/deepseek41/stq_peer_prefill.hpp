@@ -51,6 +51,8 @@ public:
     /// allocation failure: cleans up completely (0 leaked allocations) and returns false so callers fall back
     /// gracefully to single-GPU copy.
     bool open(const Dims& d, std::string& err);
+    /// Drain even an aborted prompt before the main card releases its input and output buffers.
+    void finish_prompt();
     void close();
     bool is_open() const;
     bool needs_f16(int n_tokens) const;

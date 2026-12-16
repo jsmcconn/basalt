@@ -5,8 +5,11 @@ namespace basalt::models::deepseek41 {
 
 PrefillFfnImpl::~PrefillFfnImpl() {
     core::OnDevice here(device_);
-    for (auto& p : stq_peers_)
-        if (p) p->close();
+    for (auto& p : stq_peers_) {
+        if (!p) continue;
+        if (p == m_.shared_tier().prompt_peer) p->finish_prompt();
+        else p->close();
+    }
     stop_prefetch();
     if (copy_) cudaStreamSynchronize(copy_);
     if (dq_st_) cudaStreamSynchronize(dq_st_);
@@ -37,6 +40,26 @@ PrefillFfnImpl::~PrefillFfnImpl() {
     if (copy_) cudaStreamDestroy(copy_);
     for (void* p : dev_) cudaFree(p);
     for (void* p : pinned_) cudaFreeHost(p);
+}
+
+std::shared_ptr<StqPeerPrefill> DsModel::open_prompt_peer(int main, int peer, int cap, uint64_t reserve,
+                                                         bool compact, std::string& err) const {
+    StqPeerPrefill::Dims dims;
+    dims.main_device = main;
+    dims.peer_device = peer;
+    dims.n_embd = pack_.geo.n_embd;
+    dims.n_ff = pack_.geo.n_ff_exp;
+    dims.max_tokens = cap;
+    dims.max_rows = (int64_t) cap * pack_.geo.n_used;
+    dims.allow_compact = compact;
+    dims.peer_reserve_bytes = reserve;
+    for (const ExpertLayer& e : pack_.experts) {
+        if (!layer_is_exl3(e)) continue;
+        for (int i = 0; i < pack_.geo.n_expert; ++i)
+            dims.max_blob_bytes = std::max<uint64_t>(dims.max_blob_bytes, e.blob_size(i));
+    }
+    auto sp = std::make_shared<StqPeerPrefill>();
+    return sp->open(dims, err) ? sp : nullptr;
 }
 
 bool PrefillFfnImpl::init(std::string& err) {
@@ -159,32 +182,20 @@ bool PrefillFfnImpl::init(std::string& err) {
     // card. In --gpu-mode split the tier has no peer card, so this stays empty and the single-card path is
     // untouched; a card whose buffers do not fit falls back to the main card staging its experts.
     if (has_stq_ && tier_ && tier_->peer()) {
-        uint64_t max_blob = 0;
-        for (const ExpertLayer& e : m_.pack().experts) {
-            if (!layer_is_exl3(e)) continue;
-            for (int i = 0; i < g_.n_expert; ++i) max_blob = std::max<uint64_t>(max_blob, e.blob_size(i));
+        const auto& retained = m_.shared_tier().prompt_peer;
+        if (retained && retained->is_open()) {
+            stq_peers_ = {retained};
+            return true;
         }
         stq_peers_.resize(tier_->peers().size());
         for (size_t c = 0; c < tier_->peers().size(); ++c) {
-            StqPeerPrefill::Dims dims;
-            dims.main_device = device_;
-            dims.peer_device = tier_->peers()[c]->device();
-            dims.n_embd = g_.n_embd;
-            dims.n_ff = g_.n_ff_exp;
-            dims.max_tokens = cap_;
-            dims.max_rows = (int64_t) cap_ * g_.n_used;
-            dims.max_blob_bytes = max_blob;
-            dims.allow_compact = x_f16_ != nullptr;
-            dims.peer_reserve_bytes = tier_->peer_reserve_bytes();
-            auto sp = std::make_unique<StqPeerPrefill>();
+            const int peer = tier_->peers()[c]->device();
             std::string pe;
-            if (!sp->open(dims, pe)) {
+            stq_peers_[c] = m_.open_prompt_peer(device_, peer, cap_, tier_->peer_reserve_bytes(), x_f16_ != nullptr, pe);
+            if (!stq_peers_[c])
                 basalt::log::warn("basalt deepseek41",
                                   "peer STQ prefill unavailable on card %d (%s): the main card stages those experts",
-                                  dims.peer_device, pe.c_str());
-                continue;
-            }
-            stq_peers_[c] = std::move(sp);
+                                  peer, pe.c_str());
         }
     }
     return true;

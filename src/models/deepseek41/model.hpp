@@ -37,6 +37,8 @@ class ExpertPool;
 
 namespace basalt::models::deepseek41 {
 
+class StqPeerPrefill;
+
 struct DevTensor {
     void* ptr = nullptr;
     int type = 0;
@@ -120,8 +122,12 @@ public:
         std::shared_ptr<core::ExpertTier> tier;
         float* h_x = nullptr;
         float* h_rows = nullptr;
+        // One serial prompt path can retain the peer buffers budgeted alongside its experts.
+        std::shared_ptr<StqPeerPrefill> prompt_peer = nullptr;
     };
     SharedTier& shared_tier(int card = 0) const { return shared_tier_[(size_t) card]; }
+    std::shared_ptr<StqPeerPrefill> open_prompt_peer(int main, int peer, int cap, uint64_t reserve,
+                                                     bool compact, std::string& err) const;
     /// Card `card`'s decode indexer workspace (it grows with the context): one call's scratch, so every session's ops share it
     /// (a session call syncs before it returns); allocated by the first session's ops on the card.
     std::shared_ptr<void>& decode_iws(int card) const { return decode_iws_[(size_t) card]; }

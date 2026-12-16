@@ -513,6 +513,19 @@ bool StqPeerPrefill::is_open() const { return m_ && m_->open_; }
 
 bool StqPeerPrefill::open(const Dims& d, std::string& err) { return m_->open(d, err); }
 
+void StqPeerPrefill::finish_prompt() {
+    if (!is_open()) return;
+    bool failed;
+    {
+        std::unique_lock<std::mutex> lk(m_->mu);
+        m_->cv.wait(lk, [&] { return !m_->in_flight_; });
+        failed = !m_->worker_err_.empty();
+        m_->job_ = {};
+    }
+    OnDevice od(m_->peer_device);
+    if (failed || cudaEventSynchronize(m_->layer_done_ev_) != cudaSuccess) close();
+}
+
 void StqPeerPrefill::close() { m_->close(); }
 
 bool StqPeerPrefill::run(const float* x_main, int n_tokens, float clamp_limit, const std::vector<Expert>& experts,

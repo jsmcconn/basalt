@@ -382,6 +382,25 @@ void test_stq_peer_prefill(dstest::Verdict& v) {
             v.expect(std::all_of(got.begin(), got.end(), [](float f) { return std::isfinite(f); }),
                      "peer outputs finite");
         }
+        // Finish one prompt, then simulate a display allocation consuming the remaining headroom.
+        // A fresh workspace cannot open, but the one we retained still runs and drains an unjoined layer.
+        sp.finish_prompt();
+        {
+            auto tight = dims;
+            tight.peer_reserve_bytes = UINT64_MAX;
+            StqPeerPrefill fresh;
+            v.expect(!fresh.open(tight, perr), "fresh workspace refused under peer pressure");
+            const auto expected = peer_out.down();
+            for (int pass = 0; pass < 2; ++pass) {
+                check(cudaMemsetAsync(peer_out.p, 0, expected.size() * sizeof(float), st2), "clear prompt output");
+                const bool queued = sp.run(dx2.p, T2, kLimit2, pex_meta, peer_out.p, st2, perr);
+                const bool ok = queued && (!pass || sp.join(st2, perr));
+                sp.finish_prompt();
+                const auto got = peer_out.down();
+                v.expect(ok && sp.is_open() && std::memcmp(got.data(), expected.data(), expected.size() * sizeof(float)) == 0,
+                         "retained workspace drains and reuses prompt rows bitwise");
+            }
+        }
         // Pre-converted FP16 activation path: cast_f32_to_f16 + StqPeerPrefill::run(..., x_f16)
         // (1) Mixed fused+large falls back cleanly to FP32 x_main and matches reference.
         Dev<uint16_t> dx2_f16((size_t) T2 * H);

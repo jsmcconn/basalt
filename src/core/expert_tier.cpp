@@ -296,6 +296,14 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
                         : ram_given ? -1
                         : (int) std::min<uint64_t>(cap_places > 0 ? cap_places - 1 : 0, 1u << 20);
     homes_ = core::policy::plan_homes(n_expert_, main_homes, peer_slots, ram_slots, ram_cap);
+    if (!ram_given && !unified && any_per_expert && peers_.size() == 1 && s_.peer_rotation.half_life > 0) {
+        const int estimated = homes_.file;
+        homes_ = core::policy::fit_rotating_peer(homes_, core::ram_tier_room(avail, tier_reserve, true), one_each_ram);
+        if (homes_.file < estimated) {
+            ram_slots = homes_.ram;
+            basalt::log::info(s_.area.c_str(), "copies-only placement fits %d additional RAM expert(s) per layer", estimated);
+        }
+    }
     if (homes_.file > 0) {   // experts stay in the file: the ring of its reads takes RAM before the tier is sized
         if (s_.host.set_ring && !s_.host.set_ring(s_.ring_pieces, err)) return false;
         avail = available();

@@ -222,6 +222,20 @@ int main() {
         CHECK(place_of_rank(h, 59, 33) == Place::Main && place_of_rank(h, 59, 34) == Place::Peer && place_of_rank(h, 59, 80) == Place::Ram);
     }
 
+    // The compact estimate counted a main home which the actual placement does not use.
+    {
+        constexpr uint64_t stride = 40ull * 11103744;
+        const Homes h = plan_homes(384, 1, 57, 326, 384);
+        CHECK(h.main == 0 && h.file == 1);
+        const Homes fits = fit_rotating_peer(h, 328 * stride, stride);
+        CHECK(fits.main == 0 && fits.peer == 57 && fits.ram == 327 && fits.file == 0);
+        CHECK(fit_rotating_peer(h, 328 * stride - 1, stride).file == 1);
+        CHECK(fit_rotating_peer(h, 328 * stride, 0).file == 1);
+        CHECK(fit_rotating_peer({1, 57, 325, 1}, 384 * stride, stride).file == 1);
+        CHECK(fit_rotating_peer({0, 0, 383, 1}, 385 * stride, stride).file == 1);
+        CHECK(fit_rotating_peer({0, 57, 327, 0}, 328 * stride, stride).ram == 327);
+    }
+
     // the machine's capacity decides homes against copies-only: the same live free RAM, different results
     {
         Homes h = plan_homes(384, 22, 46, 338, 345);   // fits, but not twice over: homes, the live room fills the rest

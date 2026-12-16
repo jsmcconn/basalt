@@ -283,7 +283,9 @@ bool KernelOps::ensure_tier(std::string& err) {
         return false;
     }
     core::PeerExperts::set_capacity((int64_t) routed);   // a batch window's entries on a second card
-    auto t = std::make_shared<core::ExpertTier>(m_.tier_spec(card_));
+    auto spec = m_.tier_spec(card_);
+    auto workspace = m_.reserve_prompt_peer(spec);
+    auto t = std::make_shared<core::ExpertTier>(std::move(spec));
     const core::ExpertTier::Reserve r = tier_reserve();
     // the tier is opened once, in the start's plan, which reads its experts in the start's pass
     core::LoadPlan* reads = m_.planning();
@@ -293,7 +295,7 @@ bool KernelOps::ensure_tier(std::string& err) {
     }
     if (!t->open(r, h_rows_, *reads, err)) return false;
     tier_ = t;
-    shared = {std::move(t), h_x_, h_rows_};
+    shared = {std::move(t), h_x_, h_rows_, std::move(workspace)};
     return true;
 }
 

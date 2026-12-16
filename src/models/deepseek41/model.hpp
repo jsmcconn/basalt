@@ -126,6 +126,8 @@ public:
         std::shared_ptr<StqPeerPrefill> prompt_peer = nullptr;
     };
     SharedTier& shared_tier(int card = 0) const { return shared_tier_[(size_t) card]; }
+    /// Allocate before sizing peer expert homes, so the space is already owned while weights load.
+    std::shared_ptr<StqPeerPrefill> reserve_prompt_peer(core::ExpertTierSpec& spec) const;
     std::shared_ptr<StqPeerPrefill> open_prompt_peer(int main, int peer, int cap, uint64_t reserve,
                                                      bool compact, std::string& err) const;
     /// Card `card`'s decode indexer workspace (it grows with the context): one call's scratch, so every session's ops share it

@@ -7,7 +7,6 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/core/peer_experts.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "models/deepseek41/model.hpp"
@@ -826,23 +825,36 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     return r;
 }
 
+std::shared_ptr<StqPeerPrefill> DsModel::reserve_prompt_peer(core::ExpertTierSpec& spec) const {
+    if (sessions() != 1 || !spec.peer_prefill_reserve_bytes || !prompt_dims().stq_peer) return {};
+    const int peer = spec.gpus.cards[1].device;
+    const uint64_t reserve = (uint64_t) spec.peer_reserve_mib << 20;
+    // Keep the tier's small-card limit. Only claim a workspace that fits alongside the display reserve.
+    {
+        core::OnDevice there(peer);
+        size_t free = 0, total = 0;
+        if (core::gpu_mem_info(&free, &total) != cudaSuccess || free <= reserve ||
+            spec.peer_prefill_reserve_bytes > (free - reserve) / 10) return {};
+    }
+    std::string err;
+    auto workspace = open_prompt_peer(card_device(0), peer, spec.share_max_tokens, reserve, true, err);
+    if (workspace) {
+        // The peer now measures free memory with the actual buffers allocated. Do not budget them twice.
+        spec.peer_prefill_reserve_bytes = 0;
+        basalt::log::info("basalt deepseek41", "peer STQ prefill retained on card %d for up to %d tokens per chunk",
+                          peer, spec.share_max_tokens);
+    } else {
+        basalt::log::warn("basalt deepseek41", "peer STQ workspace unavailable at load (%s), retrying per prompt", err.c_str());
+    }
+    return workspace;
+}
+
 model::Result DsModel::attach(const model::LoadRequest&, std::vector<std::unique_ptr<model::ModelSession>>&) {
     std::string err;
     for (size_t c = 0; c < shared_tier_.size(); ++c) {   // a tier reserves and backs its slots on the card that runs its layers
         if (!shared_tier_[c].tier) continue;
         core::OnDevice here(card_device((int) c));
-        auto& slot = shared_tier_[c];
-        if (!slot.tier->attach(err)) return {model::Status::Error, err};
-        if (sessions() == 1 && slot.tier->peer() && prompt_dims().stq_peer) {
-            // Claim the planned space while it is free. Never borrow from the display reserve.
-            const int peer = slot.tier->peer()->device();
-            const int cap = prompt_dims().max_chunk();
-            slot.prompt_peer = open_prompt_peer(card_device((int) c), peer, cap, slot.tier->peer_reserve_bytes(), true, err);
-            if (slot.prompt_peer)
-                basalt::log::info("basalt deepseek41", "peer STQ prefill retained on card %d for up to %d tokens per chunk", peer, cap);
-            else
-                basalt::log::warn("basalt deepseek41", "peer STQ workspace unavailable at load (%s), retrying per prompt", err.c_str());
-        }
+        if (!shared_tier_[c].tier->attach(err)) return {model::Status::Error, err};
     }
     return {};
 }

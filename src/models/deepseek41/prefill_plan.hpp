@@ -12,6 +12,8 @@
 namespace basalt::models::deepseek41::prefillp {
 
 constexpr int kMaxChunk = 16384;
+// Amortize streaming the routed weights over more rows when the peer shares STQ prefill.
+constexpr int kStqPeerChunk = 2 * kMaxChunk;
 constexpr int kHomeChunk = 8192;                   // the chunk a prompt keeps at the full context beside a tier's homes
 constexpr int kMinChunk = 256;
 constexpr int kGridChunk = 4096;                   // the canonical grid of a slot's prompt reads: its chunks end at multiples of it
@@ -54,6 +56,10 @@ struct Dims {
     uint64_t engram_row_bytes = 0;    // one token's raw Engram rows, staged for the card to expand
     uint64_t attn_fixed_bytes = 0, attn_token_bytes = 0;   // the batched attention's workspaces
     uint64_t stq_dq_bytes = 0;        // double-buffered FP16 dequant weights + cuBLAS room for STQ/EXL3 packs (0 otherwise)
+    bool stq_peer = false;
+    int max_chunk() const { return stq_peer ? kStqPeerChunk : kMaxChunk; }
+    int step_prompt() const { return stq_peer ? 112 : kStepPrompt; }
+    bool borrow_for_tail(int tokens) const { return stq_peer && tokens > kShortChunk / 2; }
 };
 
 /// Device bytes that grow with the chunk: streams and scratch rows, router outputs, the expert inputs, the experts' rows
@@ -266,12 +272,12 @@ struct StqPeerDims {
 };
 
 /// Exact peer-device buffer footprint of StqPeerPrefill for one `chunk_rows` candidate (clamped to `max_rows`).
-inline uint64_t stq_peer_footprint(const StqPeerDims& d, int64_t chunk_rows) {
+inline uint64_t stq_peer_footprint(const StqPeerDims& d, int64_t chunk_rows, bool compact = false) {
     if (d.n_embd <= 0 || d.n_ff <= 0 || d.max_tokens <= 0 || d.max_rows <= 0) return 0;
     const int64_t cr = std::max<int64_t>(1, std::min<int64_t>(chunk_rows, d.max_rows));
     const uint64_t n = (uint64_t) d.n_embd, ff = (uint64_t) d.n_ff;
     uint64_t b = 0;
-    b += (uint64_t) d.max_tokens * n * 4;     // d_x_
+    b += (uint64_t) d.max_tokens * n * (compact ? 2 : 4);     // d_x_
     b += (uint64_t) d.max_rows * 4;           // d_tok_
     b += (uint64_t) cr * 4;                   // d_ident_
     b += (uint64_t) cr * n * 2;               // d_xq1_
@@ -284,6 +290,25 @@ inline uint64_t stq_peer_footprint(const StqPeerDims& d, int64_t chunk_rows) {
     b += d.fused_scratch_bytes;               // d_fused_scr_
     b += d.fused_plan_bytes;                  // d_fused_plan_[2]
     return b;
+}
+
+struct StqPeerFit {
+    int64_t rows = 0;
+    bool compact = false;
+};
+
+// Prefer the unrestricted workspace. If only the pre-cast activation fits, fused experts
+// that require FP32 input must stay on the main card for chunks larger than half capacity.
+inline StqPeerFit fit_stq_peer(const StqPeerDims& d, uint64_t available, bool allow_compact) {
+    constexpr int64_t candidates[] = {2048, 1024, kStqPeerMinChunkRows};
+    for (bool compact : {false, true}) {
+        if (compact && !allow_compact) break;
+        for (int64_t rows : candidates) {
+            const uint64_t need = stq_peer_footprint(d, rows, compact);
+            if (need && need + kStqPeerSlackBytes <= available) return {std::min(rows, d.max_rows), compact};
+        }
+    }
+    return {};
 }
 
 /// Peer VRAM ExpertTier must hold back beside peer-reserve-mib so StqPeerPrefill::open() fits at least its smallest

@@ -15,6 +15,7 @@
 #include "models/deepseek41/pack.hpp"
 #include "models/deepseek41/prefill_ffn.hpp"
 #include "models/deepseek41/prompt_host.hpp"
+#include "models/deepseek41/prefill_plan.hpp"
 #include "models/deepseek41/stq_peer_prefill.hpp"
 
 #include <cublas_v2.h>
@@ -419,6 +420,39 @@ void test_stq_peer_prefill(dstest::Verdict& v) {
                 }
                 std::printf("stq peer prefill all-large FP16 x: max abs %.2e\n", max_abs);
                 v.expect(max_abs < 1e-4, "all-large FP16 x matches single-card reference");
+
+                // Constrain free space to lie halfway between the compact and unrestricted plans.
+                // Pad the input, keeping the same token indices and comparing every output bit.
+                sp.close();
+                auto small = dims;
+                small.max_tokens = prefillp::kMaxChunk;
+                small.allow_compact = true;
+                size_t avail = 0, total = 0;
+                check(cudaSetDevice(1), "select peer");
+                check(cudaMemGetInfo(&avail, &total), "peer free space");
+                check(cudaSetDevice(0), "select main");
+                const uint64_t budget = StqPeerPrefill::min_reserve_bytes(small) - prefillp::kStqPeerTierSlackBytes -
+                                        (uint64_t) small.max_tokens * H;
+                small.peer_reserve_bytes = avail > budget ? avail - budget : 0;
+                if (sp.open(small, perr) && sp.needs_f16(small.max_tokens)) {
+                    const int cap = small.max_tokens;
+                    v.expect(!sp.needs_f16(cap / 2) && sp.needs_f16(cap / 2 + 1), "compact FP32 boundary");
+                    Dev<uint16_t> padded((size_t) cap * H);
+                    check(cudaMemsetAsync(padded.p, 0, (size_t) cap * H * 2, st2), "pad input");
+                    check(cudaMemcpyAsync(padded.p, dx2_f16.p, (size_t) T2 * H * 2, cudaMemcpyDeviceToDevice, st2),
+                          "copy active rows");
+                    v.expect(!sp.run(dx2.p, cap, kLimit2, pex_meta, peer_large.p, st2, perr, padded.p),
+                             "compact plan rejects fused rows beyond FP32 capacity");
+                    check(cudaMemsetAsync(peer_large.p, 0, (size_t) total_rows * H * sizeof(float), st2), "reset output");
+                    const bool ok = sp.run(dx2.p, cap, kLimit2, large_only, peer_large.p, st2, perr, padded.p) &&
+                                    sp.join(st2, perr);
+                    check(cudaStreamSynchronize(st2), "compact peer sync");
+                    const auto compact = peer_large.down();
+                    v.expect(ok && std::memcmp(compact.data(), got_l.data(), got_l.size() * sizeof(float)) == 0,
+                             "compact peer matches unrestricted all-large output bitwise");
+                } else {
+                    v.expect(false, "open compact peer workspace");
+                }
             }
         }
         sp.close();

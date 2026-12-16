@@ -283,7 +283,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     if (max_layer_blob > 0)
         s.fetch_scratch = (int) std::clamp<uint64_t>((80ull << 20) / max_layer_blob, 6ull, 12ull);
     s.ring_pieces = prefillp::kRingPieces;
-    s.share_max_tokens = prefillp::kMaxChunk;
+    s.share_max_tokens = prompt_dims().max_chunk();
     // EXL3/STQ packs skip MMQ PeerShare and instead run parallel STQ peer prefill when a peer card has headroom.
     bool has_stq_layer = false;
     uint64_t max_stq_blob = 0;
@@ -362,6 +362,7 @@ prefillp::Dims DsModel::prompt_dims() const {
                 if (is_stq_or_exl3(t)) { has_stq = true; break; }
     }
     if (has_stq) {
+        d.stq_peer = gpus_.mode == program::GpuMode::Peer && gpus_.cards.size() == 2;
         // double-buffered FP16 gate/up [2*n_ff, n_embd] + down [n_embd, n_ff] + 32 MiB cuBLAS room
         d.stq_dq_bytes = 2ull * (3ull * (uint64_t) g.n_embd * (uint64_t) g.n_ff_exp * 2ull) + (32ull << 20);
     }

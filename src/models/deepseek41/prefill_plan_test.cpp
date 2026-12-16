@@ -46,6 +46,20 @@ int main() {
     CHECK(fixed_bytes(d, 1024) < fixed_bytes(d, 4096));
 
     constexpr int kLong = 1 << 20;   // tokens of a prompt longer than any chunk
+    // STQ peer reads can carry twice the regular chunk. Both memory and the prompt length still cap it.
+    {
+        Dims stq = d;
+        stq.stq_dq_bytes = 1ull << 28;
+        CHECK(!stq.borrow_for_tail(1555));
+        CHECK(stq.step_prompt() == kStepPrompt);
+        stq.stq_peer = true;
+        CHECK(!stq.borrow_for_tail(512) && stq.borrow_for_tail(513));
+        CHECK(stq.step_prompt() < kMinChunk);
+        const uint64_t full = chunk_bytes(stq, stq.max_chunk(), kLong) + kMargin;
+        CHECK(plan_chunk(stq, full, kMargin, kLong, stq.max_chunk()).chunk == kStqPeerChunk);
+        CHECK(plan_chunk(stq, full - 1, kMargin, kLong, stq.max_chunk()).chunk == kMaxChunk);
+        CHECK(plan_chunk(stq, full, kMargin, kMaxChunk, stq.max_chunk()).chunk == kMaxChunk);
+    }
     // plenty of memory: the full chunk
     Fit f = plan_chunk(d, 24 * GiB, kMargin, kLong);
     CHECK(f.chunk == kMaxChunk && f.error.empty());
@@ -172,6 +186,14 @@ int main() {
         const uint64_t res = stq_peer_reserve_bytes(sp);
         CHECK(fp_min > (448ull << 20));   // the old flat 448 MiB constant was already smaller than footprint(512)
         CHECK(fp_max > fp_min);
+        const uint64_t small = stq_peer_footprint(sp, kStqPeerMinChunkRows, true) + kStqPeerSlackBytes;
+        CHECK(small + 2ull * sp.n_embd * sp.max_tokens == fp_min + kStqPeerSlackBytes);
+        CHECK(!fit_stq_peer(sp, small, false).rows);
+        CHECK(!fit_stq_peer(sp, small - 1, true).rows);
+        CHECK(fit_stq_peer(sp, small, true).compact);
+        CHECK(fit_stq_peer(sp, small, true).rows == kStqPeerMinChunkRows);
+        CHECK(!fit_stq_peer(sp, fp_min + kStqPeerSlackBytes, true).compact);
+        CHECK(fit_stq_peer(sp, fp_max + kStqPeerSlackBytes, true).rows == 2048);
         CHECK(res == fp_min + kStqPeerSlackBytes + kStqPeerTierSlackBytes);
         // After open_slots/allocator overhead up to kStqPeerTierSlackBytes, open()'s check still passes.
         CHECK(res - kStqPeerTierSlackBytes >= fp_min + kStqPeerSlackBytes);

@@ -24,6 +24,7 @@ public:
         int64_t max_rows = 0;             // max total rows peer may compute in one layer
         size_t max_blob_bytes = 0;        // largest expert blob across layers
         uint64_t peer_reserve_bytes = 0;  // keep at least this free on peer after open()
+        bool allow_compact = false;       // pre-cast input available for the dequantized path
     };
 
     struct Expert {
@@ -52,6 +53,7 @@ public:
     bool open(const Dims& d, std::string& err);
     void close();
     bool is_open() const;
+    bool needs_f16(int n_tokens) const;
 
     /// Launches one layer asynchronously on an internal worker thread (one persistent worker thread created in open(),
     /// joined in close() — never spawn a fresh std::thread per layer!).

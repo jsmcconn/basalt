@@ -32,8 +32,6 @@ namespace {
 using basalt::core::OnDevice;
 
 constexpr int kFusedRows = prefillp::kStqPeerFusedRows;
-constexpr int64_t kChunkCandidates[3] = {2048, 1024, prefillp::kStqPeerMinChunkRows};
-constexpr uint64_t kSlackBytes = prefillp::kStqPeerSlackBytes;
 
 // The fused plan the grouped kernel reads: one group of rows over one blob, its entries writing contiguously.
 struct alignas(32) FusedPlan {
@@ -57,18 +55,12 @@ prefillp::StqPeerDims to_plan_dims(const StqPeerPrefill::Dims& d) {
     return pd;
 }
 
-// The exact device footprint one chunk_rows configuration costs on the peer card (clamped to max_rows): every buffer
-// open() allocates there. The pinned host staging is host RAM, not peer VRAM, and does not count here.
-uint64_t footprint(const StqPeerPrefill::Dims& d, int64_t chunk_rows) {
-    return prefillp::stq_peer_footprint(to_plan_dims(d), chunk_rows);
-}
-
 }  // namespace
 
 struct StqPeerPrefill::Impl {
     StqPeerPrefill::Dims d{};
     bool open_ = false;
-    int64_t chunk_rows_ = 0;
+    int64_t chunk_rows_ = 0, fp32_rows_ = 0;
     int main_device = 0, peer_device = 0;
 
     cudaStream_t copy_st_ = nullptr, dq_st_ = nullptr, comp_st_ = nullptr, out_st_ = nullptr;
@@ -174,19 +166,13 @@ struct StqPeerPrefill::Impl {
         }
         // the largest chunk whose buffers fit in the peer's free VRAM beside its reserve
         const uint64_t avail = free_b > d.peer_reserve_bytes ? free_b - d.peer_reserve_bytes : 0;
-        int64_t picked = 0;
-        for (const int64_t c : kChunkCandidates) {
-            const uint64_t need = footprint(d, c);
-            if (need + kSlackBytes <= avail) {
-                picked = c;
-                break;
-            }
-        }
-        if (picked == 0) {
+        const auto fit = prefillp::fit_stq_peer(to_plan_dims(d), avail, d.allow_compact);
+        if (!fit.rows) {
             err = "deepseek41: stq peer prefill: not enough free VRAM on the peer card";
             return false;
         }
-        chunk_rows_ = std::min<int64_t>(picked, d.max_rows);
+        chunk_rows_ = fit.rows;
+        fp32_rows_ = fit.compact ? d.max_tokens / 2 : d.max_tokens;
 
         // Peer access is opportunistic: where the cards reach each other's memory the copies cross the link directly,
         // elsewhere the runtime stages them through host memory.
@@ -204,7 +190,7 @@ struct StqPeerPrefill::Impl {
 
         OnDevice od(peer_device);
         const int64_t n = d.n_embd, ff = d.n_ff, cr = chunk_rows_;
-        bool ok = dv(d_x_, (size_t) d.max_tokens * (size_t) n * 4) &&
+        bool ok = dv(d_x_, (size_t) d.max_tokens * (size_t) n * (fit.compact ? 2 : 4)) &&
                   dv(d_tok_, (size_t) d.max_rows * 4) && dv(d_ident_, (size_t) cr * 4) &&
                   dv(d_xq1_, (size_t) cr * (size_t) n * 2) && dv(d_xq2_, (size_t) cr * (size_t) ff * 2) &&
                   dv(d_gu_, (size_t) cr * 2 * (size_t) ff * 4) &&
@@ -521,6 +507,8 @@ uint64_t StqPeerPrefill::min_reserve_bytes(const Dims& d) {
     return prefillp::stq_peer_reserve_bytes(to_plan_dims(d));
 }
 
+bool StqPeerPrefill::needs_f16(int n_tokens) const { return n_tokens > m_->fp32_rows_; }
+
 bool StqPeerPrefill::is_open() const { return m_ && m_->open_; }
 
 bool StqPeerPrefill::open(const Dims& d, std::string& err) { return m_->open(d, err); }
@@ -540,12 +528,18 @@ bool StqPeerPrefill::run(const float* x_main, int n_tokens, float clamp_limit, c
         return false;
     }
     int64_t total = 0;
+    bool any_fused = false;
     for (const Expert& e : experts) {
+        any_fused |= e.n <= kFusedRows;
         if (e.n <= 0 || e.blob == nullptr || e.tok == nullptr || e.out_off < 0) {
             err = "deepseek41: stq peer prefill: invalid expert";
             return false;
         }
         total += e.n;
+    }
+    if (needs_f16(n_tokens) && (!x_f16_main || any_fused)) {
+        err = "deepseek41: stq peer prefill: FP32 input exceeds the peer workspace";
+        return false;
     }
     if (total > m->d.max_rows) {
         err = "deepseek41: stq peer prefill: layer rows exceed the peer's row budget";
@@ -587,13 +581,6 @@ bool StqPeerPrefill::run(const float* x_main, int n_tokens, float clamp_limit, c
             ht[off + (size_t) i] = t;
         }
         off += e.n;
-    }
-    bool any_fused = false;
-    for (const Expert& e : experts) {
-        if (e.n <= kFusedRows) {
-            any_fused = true;
-            break;
-        }
     }
     m->job_.x_main = x_main;
     m->job_.x_f16_main = x_f16_main;

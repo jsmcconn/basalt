@@ -16,7 +16,9 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         reopen_plan_ = 0;
     }
     in_prompt_ = r.more;
-    if (r.n_tokens > 1 && std::max(r.total_tokens, r.n_tokens) > prefillp::kStepPrompt) {
+    // Tiny reads reuse the decode graphs and avoid streaming a prompt's worth of expert weights.
+    const auto dims = m_.prompt_dims();
+    if (r.n_tokens > 1 && std::max(r.total_tokens, r.n_tokens) > dims.step_prompt()) {
         std::string err;
         const int batched = r.n_tokens;
         // a read closed between chunks for the windows reopens for its remaining tokens, so a short
@@ -26,7 +28,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         reopen_plan_ = 0;
         // a final short tail after a yield boundary runs decode windows on the whole tier
         // instead of reopening a prompt workspace just for a handful of tokens
-        const int step_tail = m_.prompt_dims().stq_dq_bytes > 0 ? kStqStepTailTokens : kStepTailTokens;
+        const int step_tail = dims.stq_dq_bytes > 0 ? kStqStepTailTokens : kStepTailTokens;
         if (!prefill_ && !r.more && r.n_tokens < step_tail && std::max(prev_plan, plan_tokens) >= kLendTierTokens) {
             if (!ensure_positions(r.pos + r.n_tokens, err)) return prompt_failed(err);
             if (!step_prompt_tokens(r.tokens, r.n_tokens, r.pos, r.progress, r.stop, err)) {
@@ -36,9 +38,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
             return {};
         }
         {
-            if (plan_tokens > prefillp::kShortPrompt) release_short_prompt();
+            // Avoid multiple expert passes over medium tool results when the standing
+            // short workspace fits only 512 tokens. Borrow just the missing tier segments.
+            const bool borrow = dims.borrow_for_tail(plan_tokens);
+            if (borrow || plan_tokens > prefillp::kShortPrompt) release_short_prompt();
             open_prompt_path(plan_tokens);
-            if (plan_tokens >= kLendTierTokens) lend_tiers(prefill_lend_bytes(plan_tokens));
+            if (borrow) short_prompt_ = false;
+            if (borrow ? !prefill_ : plan_tokens >= kLendTierTokens) lend_tiers(prefill_lend_bytes(plan_tokens));
             // the caches take their memory before the prompt workspaces do
             if (!ensure_positions(r.pos + r.n_tokens, err)) return positions_failed(err);
             if (!prefill_ && !make_prefill_fit(plan_tokens, err)) {
@@ -281,10 +287,10 @@ bool Session::make_prefill_fit(int tokens, std::string& err) {
     // plan for its own size: the chunk this prompt needs may be smaller and still fit beside them, so the run
     // reads it without lending the VRAM expert tier
     int plan_t = beside ? prefillp::kShortChunk : tokens;   // the token count the standing plan was made for
-    prefillp::Fit fit = prefillp::plan_chunk(d, free_b, margin, plan_t);
+    prefillp::Fit fit = prefillp::plan_chunk(d, free_b, margin, plan_t, d.max_chunk());
     if (beside && !fit.chunk && tokens < plan_t) {
         plan_t = tokens;
-        fit = prefillp::plan_chunk(d, free_b, margin, plan_t);
+        fit = prefillp::plan_chunk(d, free_b, margin, plan_t, d.max_chunk());
     }
     if (!fit.chunk) {
         err = "deepseek41: " + fit.error;
@@ -316,7 +322,7 @@ bool Session::make_prefill_fit(int tokens, std::string& err) {
 
 uint64_t Session::prefill_lend_bytes(int tokens) const {
     const prefillp::Dims d = m_.prompt_dims();
-    int c = prefillp::kMaxChunk;
+    int c = d.max_chunk();
     while (c / 2 >= tokens && c / 2 >= prefillp::kMinChunk) c /= 2;
     return prefillp::chunk_bytes(d, c, tokens) + prefillp::kMargin + (256ull << 20);
 }
@@ -329,7 +335,11 @@ void Session::lend_tiers(uint64_t need_bytes) {
     for (int c = 0; c < nc_; ++c) {
         core::OnDevice here(cs_[(size_t) c].dev);
         if (core::ExpertTier* t = op_[(size_t) c]->expert_tier(te)) {
-            if (need_bytes > 0 && t->partial_lend() && t->lend(need_bytes)) continue;
+            // lend() already adds the tier floor. The workspace check takes the larger
+            // of that floor and kMargin, so avoid evicting hot experts for the same bytes twice.
+            uint64_t bytes = need_bytes;
+            if (bytes && m_.prompt_dims().stq_peer) bytes -= std::min(prefillp::kMargin, t->free_floor());
+            if (bytes > 0 && t->partial_lend() && t->lend(bytes)) continue;
             t->lend_all();
         }
     }

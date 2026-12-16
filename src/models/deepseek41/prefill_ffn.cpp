@@ -174,6 +174,7 @@ bool PrefillFfnImpl::init(std::string& err) {
             dims.max_tokens = cap_;
             dims.max_rows = (int64_t) cap_ * g_.n_used;
             dims.max_blob_bytes = max_blob;
+            dims.allow_compact = x_f16_ != nullptr;
             dims.peer_reserve_bytes = tier_->peer_reserve_bytes();
             auto sp = std::make_unique<StqPeerPrefill>();
             std::string pe;

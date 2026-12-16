@@ -89,7 +89,7 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, const int32_t* id
     int64_t peer_pos = 0;
     if (sp && (!ram_list.empty() || !peer_list.empty())) {
         // Pull tiny fused experts (ne <= kStqFusedRows) out of peer_list to unlock half-size FP16 x_copy
-        // only when the FP16 x_copy byte savings strictly outweigh the extra peer blob copies.
+        // if required by the workspace or if the transfer savings outweigh the extra peer blob copies.
         bool peer_f16_ok = false;
         if (x_f16_ != nullptr) {
             uint64_t fused_peer_bytes = 0;
@@ -98,7 +98,7 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, const int32_t* id
             const uint64_t x_f16_bytes = (uint64_t) T * (uint64_t) n * sizeof(uint16_t);
             if (fused_peer_bytes == 0) {
                 peer_f16_ok = true;
-            } else if (fused_peer_bytes * 2 < x_f16_bytes) {
+            } else if (sp->needs_f16(T) || fused_peer_bytes * 2 < x_f16_bytes) {
                 size_t w = 0;
                 for (size_t i = 0; i < peer_list.size(); ++i) {
                     if (peer_list[i].ne <= kStqFusedRows) {

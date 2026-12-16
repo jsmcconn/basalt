@@ -111,7 +111,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
             // When all RAM-homed experts of a v8 layer stay pinned in RAM with zero file spill,
             // pack them contiguously at their exact sizes (0 spare needed, saving ~35-45% RAM).
             // With homes_.main > 0, spare_[l] = -1 keeps GPU homes pinned while ext_ copies remain dynamic LRU.
-            if (has_per_expert(l) && homes_.file == 0) {
+            if (!rotate_peer_ && has_per_expert(l) && homes_.file == 0) {
                 ram_compact_[(size_t) l] = 1;
                 spare_[(size_t) l] = -1;
                 uint64_t off = 0;

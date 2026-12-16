@@ -112,6 +112,13 @@ struct ExpertTierSpec {
     /// counts, hits too, and the counts halve every N tokens), the one used longest ago among equals: an expert that recurs
     /// over hundreds of tokens keeps its slot through a run of experts that come once.
     int victim_half_life = 0;
+    /// Optional admission policy for uniform, RAM-backed peer layers. A recently used peer expert stays
+    /// resident, and a repeat miss must exceed its victim by at least min_lead lookups to take its place.
+    struct PeerRotation {
+        int half_life = 0;   ///< verified rows between halvings of the shared lookup scores (0 disables rotation)
+        int min_lead = 0;
+        int protect_windows = 0;
+    } peer_rotation;
     /// The main card's copies per layer in these proportions (one weight per layer; core::policy::layer_slots spreads the
     /// same total), for a model whose layers miss at different rates. Empty: every layer the same, the way the first model
     /// ran them. Main card homes are always the same in every layer.
@@ -624,6 +631,7 @@ private:
     std::vector<std::unique_ptr<core::PeerExperts>> peers_;   ///< [card] the second cards, each holding blocks_'s layers
     std::vector<std::unique_ptr<prefill::PeerShare>> shares_; ///< [card] the prompt share on the same card
     std::vector<uint64_t> peer_init_room_;                    ///< [card] free peer VRAM before open_slots
+    bool rotate_peer_ = false;  ///< one RAM swap place per layer fits and all of its slots are interchangeable
     bool peer_compact_ = false;                               ///< true when peer slots use exact v8 per-expert sizes
     uint64_t peer_prefill_keep(uint64_t room) const {
         if (s_.peer_prefill_reserve_bytes == 0) return 0;

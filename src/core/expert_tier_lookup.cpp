@@ -112,7 +112,8 @@ void ExpertTier::settle() {
 void ExpertTier::begin_token(int n_tokens) {
     if (!uses_.empty() && core::policy::use_half_life(token_, (uint64_t) n_tokens))
         for (uint16_t& u : uses_) u >>= 1;
-    if (!looks_.empty() && core::policy::crosses(token_, (uint64_t) n_tokens, (uint64_t) s_.victim_half_life))
+    const int half_life = rotate_peer_ ? s_.peer_rotation.half_life : s_.victim_half_life;
+    if (!looks_.empty() && core::policy::crosses(token_, (uint64_t) n_tokens, (uint64_t) half_life))
         for (uint16_t& u : looks_) u >>= 1;
     token_ += (uint64_t) n_tokens;
     claims_ = 0;
@@ -443,19 +444,41 @@ bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
     if (homes_.peer == 0 || spare_[(size_t) layer] < 0) return false;
     const size_t base = (size_t) layer * n_expert_;
     int32_t slot = -1;
-    uint64_t oldest = ~0ull;
-    for (int64_t s = (int64_t) layer * homes_.peer; s < (int64_t) (layer + 1) * homes_.peer; ++s) {
-        const uint64_t st = stamp_[base + peer_owner_[(size_t) s]];
-        if (st != tick_ && st < oldest) {   // not in use by this very lookup
-            oldest = st;
-            slot = (int32_t) s;
+    if (rotate_peer_) {
+        const auto& policy = s_.peer_rotation;
+        const int score = looks_[base + e];
+        if (score < policy.min_lead) return false;
+        const uint64_t age = (uint64_t) n_layers_ * policy.protect_windows;
+        const int64_t first = (int64_t) layer * homes_.peer;
+        int lowest = score - policy.min_lead;
+        uint64_t oldest = ~0ull;
+        for (int64_t s = first; s < first + homes_.peer; ++s) {
+            const size_t index = base + peer_owner_[(size_t) s];
+            const uint64_t last = stamp_[index];
+            if (last == tick_ || (last && tick_ - last < age)) continue;
+            const int count = looks_[index];
+            if (count < lowest || (count == lowest && last < oldest)) {
+                lowest = count;
+                oldest = last;
+                slot = (int32_t) s;
+            }
         }
+        if (slot < 0) return false;
+    } else {
+        uint64_t oldest = ~0ull;
+        for (int64_t s = (int64_t) layer * homes_.peer; s < (int64_t) (layer + 1) * homes_.peer; ++s) {
+            const uint64_t st = stamp_[base + peer_owner_[(size_t) s]];
+            if (st != tick_ && st < oldest) {   // not in use by this very lookup
+                oldest = st;
+                slot = (int32_t) s;
+            }
+        }
+        uint64_t on_main = ~0ull;
+        oldest_slot(layer, /*homes_too=*/true, on_main);
+        // the second card computes an expert ~3.6x slower than the main card: a promotion goes there only when what it
+        // replaces has gone unused well longer than the main card's oldest
+        if (slot < 0 || oldest + core::policy::kPeerMoveAge >= on_main) return false;
     }
-    uint64_t on_main = ~0ull;
-    oldest_slot(layer, /*homes_too=*/true, on_main);
-    // the second card computes an expert ~3.6x slower than the main card: a promotion goes there only when what it
-    // replaces has gone unused well longer than the main card's oldest
-    if (slot < 0 || oldest + core::policy::kPeerMoveAge >= on_main) return false;
     const int32_t place = spare_[(size_t) layer];
     spare_[(size_t) layer] = -1;
     const uint64_t slot_stride = s_.layers[(size_t) layer].blob_bytes;
@@ -524,7 +547,9 @@ void ExpertTier::mark_gap(cudaStream_t main) {
 }
 
 void ExpertTier::issue_peer(int layer, int pieces) {
-    const uint64_t P = core::policy::kPieceBytes;
+    // One out and one in fit a single peer gap on the rotating tier. Leave both behind the
+    // layer sum, on the peer's refill stream, so later layers can run while they transfer.
+    const uint64_t P = rotate_peer_ ? fetch_scratch_max_blob_ : core::policy::kPieceBytes;
     // the slot's bytes out first, then the incoming expert's in: the stream keeps the order
     const auto piece = [&](PeerMove& m) {
         if (m.out_off < m.out_bytes) {
@@ -724,7 +749,9 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
                                : (single_miss_scratch ? (lk.again[i] && earns_slot(i))
                                                       : (!protect_lru || earns_slot(i)));
         if (far > 0 && pc->scratch_fits(e_bytes)) {
-            if (admit) {
+            // A peer scratch fetch may earn a persistent place on that same card. Do not also
+            // claim a main slot for it. The scratch copy is live until the layer completes.
+            if (admit && !(rotate_peer_ && move_to_peer(layer, lk.experts[i], lk.host[i]))) {
                 const int32_t slot = claim(layer, lk.experts[i], lk.host[i], copy_stream_, false, false, /*later=*/true);
                 if (slot < 0 && !use_scratch) continue;
             }
@@ -792,6 +819,8 @@ void ExpertTier::promote(int layer, const Lookup& lk) {
         if (lk.dev[i] || lk.fetched[i] || lk.dropped[i] || !pinned(layer, lk.experts[i])) continue;   // pinned sources only
         // with the RAM tier caching the file, the experts the CPU keeps computing; else a repeat miss
         if (reads_.is_open() && s_.admit_uses == 0 ? !core::policy::count_use(uses_[(size_t) layer * n_expert_ + lk.experts[i]]) : !lk.again[i]) continue;
+        // A CPU repeat can replace a cold peer even when the main card has no cheap victim.
+        if (rotate_peer_ && move_to_peer(layer, lk.experts[i], lk.host[i])) continue;
         if (s_.admit_margin > 0 && !looks_.empty()) {   // only an expert looked up enough more than its victim
             uint64_t best = 0;
             const uint64_t need = blob_bytes_at(layer, lk.experts[i]);
@@ -805,7 +834,7 @@ void ExpertTier::promote(int layer, const Lookup& lk) {
                 if ((int) looks_[(size_t) layer * n_expert_ + lk.experts[i]] < lv + s_.admit_margin) continue;
             }
         }
-        if (!move_to_peer(layer, lk.experts[i], lk.host[i]))
+        if (rotate_peer_ || !move_to_peer(layer, lk.experts[i], lk.host[i]))
             claim(layer, lk.experts[i], lk.host[i], copy_stream_, /*homes_too=*/true, /*whole=*/false, /*later=*/true);
     }
 }

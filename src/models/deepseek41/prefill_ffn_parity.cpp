@@ -806,6 +806,39 @@ int main() {
             v.expect(e_w1.rms_rel < 1e-5 && e_w1.max_abs < 1e-4, "zero-copy chain width=1 vs batch");
         }
 
+        // Every E8M0/E4M3 pair in a row, then randomized production-width rows.
+        {
+            constexpr int count = 16384;
+            constexpr size_t stride = 8 * 33;
+            std::mt19937 engine(17);
+            std::vector<uint8_t> packed(count * stride);
+            for (auto& b : packed) b = (uint8_t) engine();
+            for (int scale = 0; scale < 256; ++scale) {
+                uint8_t* row = packed.data() + (size_t) scale * stride;
+                for (int i = 0; i < 256; ++i) {
+                    row[(i / 32) * 33] = (uint8_t) scale;
+                    row[(i / 32) * 33 + 1 + (i % 32)] = (uint8_t) i;
+                }
+            }
+            std::vector<float> ref(count * 256);
+            for (int i = 0; i < count; ++i)
+                engram_row_f32(kEngramMxfp8, 256, packed.data() + i * stride, ref.data() + i * 256);
+            Dev<uint8_t> src(packed);
+            Dev<float> dst(ref.size());
+            for (int rows : {count, 1, 257}) {
+                check(cudaMemsetAsync(dst.p, 0, ref.size() * sizeof(float), st), "clear Engram rows");
+                expand_engram_mxfp8(src.p, rows, dst.p, st);
+                check(cudaStreamSynchronize(st), "Engram MXFP8 rows");
+                const auto gpu = dst.down();
+                v.expect(std::memcmp(ref.data(), gpu.data(), (size_t) rows * 256 * sizeof(float)) == 0,
+                         "Engram MXFP8 expansion matches CPU bits at every batch width");
+                if (rows < count) v.expect(gpu[rows * 256] == 0.0f, "Engram row bound");
+            }
+            dstest::bench_line("Engram MXFP8 expansion, 16384 rows", dstest::bench_stream_us([&](void* s) {
+                expand_engram_mxfp8(src.p, count, dst.p, s);
+            }), (double) (packed.size() + ref.size() * sizeof(float)));
+        }
+
         // Engram GPU dequant parity: iq_dequant_f32 vs CPU engram_row_f32 for all GPU-supported Engram row types
         {
             constexpr int kERows = 8, kECols = 256;

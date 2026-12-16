@@ -104,7 +104,25 @@ __global__ void k_swiglu_interleaved_clamped_f16(const float* __restrict__ gu, u
     h[i] = __half_as_ushort(__float2half_rn(v));
 }
 
+// One warp per 33-byte block. The Engram layout interleaves scales and codes, unlike
+// the projection format. Match engram_row_f32 for reserved codes, signed zero and E8M0 zero.
+__global__ void k_engram_mxfp8(const uint8_t* raw, float* out) {
+    const unsigned tid = threadIdx.x;
+    const uint8_t* block = raw + (size_t) blockIdx.x * 264 + (tid >> 5) * 33;
+    const unsigned s = block[0];
+    const unsigned v = block[1 + (tid & 31)];
+    const unsigned e = (v >> 3) & 15u, m = v & 7u;
+    const float scale = __uint_as_float(s == 255 ? 0u : (s ? s << 23 : 0x00400000u));
+    const float mag = e ? __uint_as_float(((e + 120u) << 23) | (m << 20)) : (float) m * 0x1p-9f;
+    const float value = (v & 127u) == 127u ? 0.0f : (v & 128u) ? -mag : mag;
+    out[(size_t) blockIdx.x * 256 + tid] = __fmul_rn(value, scale);
+}
+
 }  // namespace
+
+void expand_engram_mxfp8(const uint8_t* raw, int rows, float* out, void* stream) {
+    if (rows > 0) k_engram_mxfp8<<<rows, 256, 0, (cudaStream_t) stream>>>(raw, out);
+}
 
 void weighted_sum_tokens(const float* rows, const int32_t* map, const float* w, int n_tokens, int n_rows, int n, float* out,
                          void* stream, const float* extra) {

@@ -464,10 +464,12 @@ private:
         t.io += ms_since(io0, std::chrono::steady_clock::now());
         const size_t raw_bytes = nr * en.row_bytes;
         DS_CUDA(cudaStreamWaitEvent(cd.stage_st, cd.stage_free, 0));
-        if (nr > 0 && en.row_values == 256 && en.row_bytes == kernels::iq_row_bytes(en.type, 256) &&
-            kernels::embed_type_supported(en.type) && raw_bytes <= cd.stage_raw_bytes) {
+        const bool scaled = en.type == kEngramMxfp8 && en.row_bytes == engram_row_bytes(kEngramMxfp8, 256);
+        const bool iq = kernels::embed_type_supported(en.type) && en.row_bytes == kernels::iq_row_bytes(en.type, 256);
+        if (nr > 0 && en.row_values == 256 && raw_bytes <= cd.stage_raw_bytes && (scaled || iq)) {
             DS_CUDA(cudaMemcpyAsync(cd.stage_raw, raw(cur, k), raw_bytes, cudaMemcpyHostToDevice, cd.stage_st));
-            kernels::iq_dequant_f32(en.type, cd.stage_raw, (int64_t) nr * 256, cd.rows_all, cd.stage_st);
+            if (scaled) expand_engram_mxfp8(cd.stage_raw, (int) nr, cd.rows_all, cd.stage_st);
+            else kernels::iq_dequant_f32(en.type, cd.stage_raw, (int64_t) nr * 256, cd.rows_all, cd.stage_st);
             DS_CUDA(cudaEventRecord(cd.stage_ready, cd.stage_st));
             return true;
         }

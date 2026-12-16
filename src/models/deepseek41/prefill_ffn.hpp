@@ -13,6 +13,9 @@ struct ShareRates;
 
 namespace basalt::models::deepseek41 {
 
+/// Expand 256-value Engram rows with one E8M0 scale before each group of 32 E4M3 codes.
+void expand_engram_mxfp8(const uint8_t* raw, int rows, float* out, void* stream);
+
 class DsModel;
 class LayerOps;
 

@@ -169,6 +169,30 @@ int main() {
         CHECK(s4.pull_from_peer == 0 && s4.give_from_ram == 0);
     }
 
+    // Odd numbers are resident. Preserve row ordering within each source
+    // even when a pulled or file-backed expert is mixed in with resident work.
+    {
+        const auto direct = [](int id) { return id % 2 != 0; };
+        for (auto group : std::vector<std::vector<int>>{{}, {0, 2}, {3, 1}, {2, 3, 6, 1}}) {
+            const auto original = group;
+            interleave_stq_copies(group, direct);
+            CHECK(group == original);
+        }
+        std::vector<int> few = {3, 5, 1, 4, 2};
+        interleave_stq_copies(few, direct);
+        CHECK(few == std::vector<int>({4, 3, 2, 5, 1}));
+        std::vector<int> many = {1, 0, 6, 3, 4};
+        interleave_stq_copies(many, direct);
+        CHECK(many == std::vector<int>({0, 6, 1, 4, 3}));
+
+        const std::vector<StqPeerItem> items(200, {8, 11000000});
+        const auto split = [&](int tokens) {
+            return plan_stq_peer_split(25e9, 25e9, 5e6, 5e6, tokens, 5120, 24, false, 0, 0, {}, items);
+        };
+        CHECK(split(352).give_from_ram > split(32768).give_from_ram);
+        CHECK(split(352).give_from_ram <= items.size() / 2);
+    }
+
     // STQ peer prefill reserve: covers at least the smallest chunk candidate's footprint + runtime slack + tier slack
     // across both uniform and mixed-rate v8 packs (issue #2622).
     {

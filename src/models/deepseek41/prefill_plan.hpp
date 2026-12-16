@@ -151,6 +151,30 @@ inline int plan_chunk_tokens(int reopen_plan, int total_tokens, int n_tokens, bo
 }
 
 /// Active STQ/EXL3 expert descriptor for peer-prefill load balancing (free of CUDA so unit tests drive it directly).
+/// Let a staged copy overlap a resident expert throughout the layer, keeping each
+/// group's order. Do this before assigning row offsets so the router reduction is unchanged.
+template <typename Expert, typename IsResident>
+void interleave_stq_copies(std::vector<Expert>& work, IsResident resident) {
+    const size_t direct = (size_t) std::count_if(work.begin(), work.end(), resident);
+    const size_t staged = work.size() - direct;
+    if (!staged || !direct) return;
+    std::vector<Expert> ordered;
+    ordered.reserve(work.size());
+    auto next = work.begin();
+    size_t issued = 0, copied = 0;
+    for (const auto& item : work) {
+        if (resident(item)) continue;
+        ordered.push_back(item);
+        const size_t target = ++copied * direct / staged;
+        while (issued < target) {
+            next = std::find_if(next, work.end(), resident);
+            ordered.push_back(*next++);
+            ++issued;
+        }
+    }
+    work.swap(ordered);
+}
+
 struct StqPeerItem {
     int64_t rows = 0;
     uint64_t bytes = 0;
@@ -183,7 +207,10 @@ inline StqPeerSplit plan_stq_peer_split(double link0, double link1, double rows0
     const double inv_r0 = 1.0 / rows0, inv_r1 = 1.0 / rows1;
     const double p2p_raw = std::min(link0, link1);
     const double inv_l0 = 1.0 / (0.70 * link0);
-    const double inv_l1_rx = 1.0 / (0.55 * link1);
+    // Short chunks return few output rows. Interleaving lets the peer sustain
+    // nearly the main card's ingress rate. Keep the larger return allowance on long reads.
+    const double peer_rx = n_tokens <= kHomeChunk ? 0.6875 : 0.55;
+    const double inv_l1_rx = 1.0 / (peer_rx * link1);
     const double inv_p2p_out = 1.0 / (0.35 * p2p_raw);
     const double x_bytes = (double) n_tokens * (double) n_embd * (peer_f16_ok ? 2.0 : 4.0);
     const double t_x_base = x_bytes / (0.70 * p2p_raw);

@@ -156,6 +156,10 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, const int32_t* id
             other.insert(other.end(), ram_list.begin(), ram_list.end());
         }
     }
+    if (sp) {
+        prefillp::interleave_stq_copies(peer_list, [](const ActiveExp& e) { return e.src.peer != nullptr; });
+        prefillp::interleave_stq_copies(other, [](const ActiveExp& e) { return e.src.dev != nullptr; });
+    }
     assign_rows(res_small);
     assign_rows(other);
     if (sp) {

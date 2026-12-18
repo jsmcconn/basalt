@@ -12,6 +12,7 @@
 namespace basalt::models::deepseek41::prefillp {
 
 constexpr int kMaxChunk = 16384;
+constexpr int kStqPeerChunk = 2 * kMaxChunk;       // amortize RAM expert transfers across a longer solo read
 constexpr int kHomeChunk = 8192;                   // the chunk a prompt keeps at the full context beside a tier's homes
 constexpr int kMinChunk = 256;
 constexpr int kGridChunk = 4096;                   // the canonical grid of a slot's prompt reads: its chunks end at multiples of it
@@ -54,6 +55,9 @@ struct Dims {
     uint64_t engram_row_bytes = 0;    // one token's raw Engram rows, staged for the card to expand
     uint64_t attn_fixed_bytes = 0, attn_token_bytes = 0;   // the batched attention's workspaces
     uint64_t stq_dq_bytes = 0;        // double-buffered FP16 dequant weights + cuBLAS room for STQ/EXL3 packs (0 otherwise)
+    bool stq_peer = false;
+    int max_chunk() const { return stq_peer ? kStqPeerChunk : kMaxChunk; }
+    int solo_rows() const { return stq_peer ? kStqPeerChunk : kHomeChunk; }
 };
 
 /// Device bytes that grow with the chunk: streams and scratch rows, router outputs, the expert inputs, the experts' rows

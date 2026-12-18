@@ -40,6 +40,19 @@ int main() {
 
     CHECK(per_token_bytes(d) > 0 && fixed_bytes(d, 1024) > 0);
     CHECK(workspace_bytes(d, 8192) - workspace_bytes(d, 4096) == per_token_bytes(d) * 4096);
+    // Only the two-card STQ peer case widens the solo grid. It still halves the chunk under pressure.
+    CHECK(d.max_chunk() == kMaxChunk && d.solo_rows() == kHomeChunk);
+    {
+        Dims peer = d;
+        peer.stq_dq_bytes = 2ull << 20;
+        CHECK(peer.max_chunk() == kMaxChunk && peer.solo_rows() == kHomeChunk);
+        peer.stq_peer = true;
+        CHECK(peer.solo_rows() == 32768 && peer.max_chunk() == peer.solo_rows());
+        const uint64_t room = chunk_bytes(peer, peer.max_chunk(), 65536) + kMargin;
+        CHECK(plan_chunk(peer, room, kMargin, 65536, peer.max_chunk()).chunk == 32768);
+        CHECK(plan_chunk(peer, room - 1, kMargin, 65536, peer.max_chunk()).chunk == 16384);
+        CHECK(plan_chunk(peer, room, kMargin, 7000, peer.max_chunk()).chunk == 8192);
+    }
     // a short chunk's launches hold its rows only; the long ones are capped
     CHECK(stage_rows(6, 256) == kShortChunk * 6 && stage_rows(6, 1024) == kShortChunk * 6);
     CHECK(stage_rows(6, 2048) == 2048 * 6 && stage_rows(6, 16384) == kStageRows);

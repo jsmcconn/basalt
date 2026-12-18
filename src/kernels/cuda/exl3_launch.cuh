@@ -95,9 +95,12 @@ bool try_launch_pair_v8(const unsigned long long* grp_ptr, const int32_t* grp_st
         pos += b.count;
     }
     a.n_buckets = out_bi;
-    // Use the zero-spill band-pair cp.async kernel whenever the band-pair grid stays well-populated (>= 512 blocks).
+    // Use the zero-spill band-pair cp.async kernel whenever the band-pair grid stays well-populated.
     const int gy = total > 65535 ? 65535 : total;
-    const bool use_band_pair = (n_out % 32 == 0) && ((long long) n_mat * (n_out / 32) * gy >= 512);
+    // At three active experts the DeepSeek down projection already fills 480 blocks on SM120.
+    // Keep the rows kernel for gate/up at the same count and preserve the reduction order in both.
+    const int min_blocks = BASALT_CUDA_CC == 120 && n_mat == 1 && n_in == 2304 && n_out == 5120 ? 480 : 512;
+    const bool use_band_pair = (n_out % 32 == 0) && ((long long) n_mat * (n_out / 32) * gy >= min_blocks);
     const dim3 grid((unsigned) (n_mat * (n_out / (use_band_pair ? 32 : 16))), (unsigned) gy);
     const int nb = n_in / kHad;
     if (nb % 4 == 0) launch_pair_v8_w<4>(grid, s, a, use_band_pair);

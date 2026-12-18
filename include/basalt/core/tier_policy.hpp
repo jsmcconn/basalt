@@ -86,6 +86,19 @@ inline Homes plan_homes(int n_expert, int main_slots, int peer_slots, int ram_sl
     return h;
 }
 
+/// The compact estimate discounts potential main-card homes. If the main card instead keeps
+/// copies, count every non-peer expert again, including one exchange place per layer. Use the
+/// largest blob in each layer so even a mixed-size pack fits before dropping the file tier.
+inline Homes fit_rotating_peer(Homes h, uint64_t room, uint64_t bytes_per_place) {
+    if (h.main || !h.peer || !h.file || !bytes_per_place) return h;
+    const int all = h.ram + h.file;
+    if (room / bytes_per_place > (uint64_t) all) {
+        h.ram = all;
+        h.file = 0;
+    }
+    return h;
+}
+
 /// Host RAM room a tier covering `n_layers` of the model's `total_layers` MoE layers counts toward `plan_homes`'s
 /// `ram_cap` (the whole machine's expert RAM room shared proportionally by layer count). When this tier owns every
 /// layer (`total_layers <= n_layers`, including `total_layers == 0`), returns `whole_room` unchanged.

@@ -138,6 +138,17 @@ int main() {
         CHECK(plan_chunk_tokens(1000, 0, 4096, true) == 4096);
     }
 
+    {
+        const std::vector<int> incoming = {10, 11, 12};
+        std::vector<int> items = {1, 2};
+        append_stq(items, incoming.begin(), incoming.end(), true);
+        CHECK(items == std::vector<int>({10, 11, 1, 12, 2}));
+        append_stq(items, incoming.begin(), incoming.begin(), true);
+        CHECK(items.size() == 5);
+        append_stq(items, incoming.begin(), incoming.begin() + 1, false);
+        CHECK(items.back() == 10 && items.size() == 6);
+    }
+
     // STQ peer prefill load balancing: symmetric peer-heavy pulls largest-ne experts to main;
     // main-heavy hands smallest-ne RAM experts to peer; zero/invalid rates safely no-op.
     {
@@ -162,6 +173,19 @@ int main() {
         const StqPeerSplit s3 = plan_stq_peer_split(link, link * 0.5, rows, rows * 0.25, 16384, 5120, 24, true, 0.0,
                                                     0.0, peer_small, ram_heavy);
         CHECK(s3.give_from_ram < s2.give_from_ram);
+        // One 5120-wide FP32 row costs 20480 bytes. Keep ties on peer. Only the dense
+        // prefix should move while idle peer capacity goes to small RAM experts.
+        const std::vector<StqPeerItem> mixed = {{601, 600ull * 20480}, {600, 600ull * 20480}, {90, blob}};
+        auto mixed_split = [&](int n, bool reduce) {
+            return plan_stq_peer_split(link, link, rows, rows, n, 5120, 24, true, 0.0, 0.0, mixed, ram_heavy, reduce);
+        };
+        CHECK(denser(600, 11ull << 20, 660, 14ull << 20));
+        CHECK(!denser(660, 14ull << 20, 600, 11ull << 20));
+        CHECK(!denser(600, 12ull << 20, 600, 12ull << 20));
+        const auto priced = mixed_split(32768, false);
+        CHECK(priced.pull_from_peer == 1 && priced.give_from_ram > 0);
+        CHECK(mixed_split(32768, true).pull_from_peer == 0);
+        CHECK(mixed_split(4096, false).pull_from_peer == 0);
         // 4) Non-positive rates safely return 0 moves
         const StqPeerSplit s4 =
             plan_stq_peer_split(0.0, link, rows, rows, 16384, 5120, 24, true, 0.0, 0.0, peer_small, ram_heavy);
@@ -204,6 +228,15 @@ int main() {
         CHECK(res == fp_min + kStqPeerSlackBytes + kStqPeerTierSlackBytes);
         // After open_slots/allocator overhead up to kStqPeerTierSlackBytes, open()'s check still passes.
         CHECK(res - kStqPeerTierSlackBytes >= fp_min + kStqPeerSlackBytes);
+
+        StqPeerDims solo = sp;
+        solo.n_ff = 2304;
+        solo.max_tokens = kStqPeerChunk;
+        solo.max_rows = (int64_t) kStqPeerChunk * 6;
+        solo.max_blob_bytes = 14ull << 20;
+        const uint64_t planned = stq_peer_reserve_bytes(solo) - kStqPeerTierSlackBytes;
+        CHECK(stq_peer_pick_config(solo, planned, false, true).chunk_rows >= kStqPeerMinChunkRows);
+        CHECK(stq_peer_pick_config(solo, planned - 1, false, false).chunk_rows == 0);
 
         // Larger mixed-rate v8 blob grows the reserve by 2 * delta (double-buffered d_blob_[2]).
         StqPeerDims v8 = sp;

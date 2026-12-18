@@ -160,9 +160,31 @@ struct StqPeerSplit {
     size_t give_from_ram = 0;      ///< eligible RAM/offload experts handed to peer (prefix of `ram_items`)
 };
 
+// Spread the existing prefix across arriving RAM experts without a second list. Walk backwards
+// so an expert still needed from the prefix is never overwritten. Both sequences keep their order.
+template <class T, class It>
+inline void append_stq(std::vector<T>& items, It first, It last, bool interleave) {
+    if (!interleave || items.empty() || first == last) {
+        items.insert(items.end(), first, last);
+        return;
+    }
+    const size_t prefix = items.size(), total = prefix + (size_t) (last - first);
+    items.resize(total);
+    size_t remaining = prefix;
+    for (size_t i = total; i > 0; --i) {
+        const bool from_prefix = (i - 1) * prefix / total < remaining;
+        items[i - 1] = from_prefix ? items[--remaining] : *--last;
+    }
+}
+
+// Mixed storage widths can make a smaller expert worth pulling even after a larger one breaks even.
+inline bool denser(int64_t rows_a, uint64_t bytes_a, int64_t rows_b, uint64_t bytes_b) {
+    return (uint64_t) rows_a * bytes_b > (uint64_t) rows_b * bytes_a;
+}
+
 /// Prices the main-vs-peer split of one STQ/EXL3 prefill layer from measured link/compute rates (`link0`, `link1`,
-/// `rows0`, `rows1`). `peer_items` must be sorted descending by `rows` (only large experts when `peer_f16_ok` pulled
-/// fused ones out); `ram_items` is sorted ascending by `rows` when `!peer_reduce` (or descending by `rows` with
+/// `rows0`, `rows1`). `peer_items` is sorted by decreasing rows per byte on long unreduced peer reads and
+/// decreasing rows otherwise. `ram_items` is sorted ascending by rows without reduction (or descending by rows with
 /// `from_ram` items first when `peer_reduce`, maximizing compute per transferred blob). `main_work` and `main_bytes`
 /// cover experts already committed to main (VRAM-resident, file-backed, or fused experts kept on main).
 inline StqPeerSplit plan_stq_peer_split(double link0, double link1, double rows0, double rows1, int n_tokens,
@@ -199,7 +221,18 @@ inline StqPeerSplit plan_stq_peer_split(double link0, double link1, double rows0
     }
     double p_work0 = 0.0;
     int64_t p_rows0 = 0;
-    for (const StqPeerItem& it : peer_items) {
+    // In a long read, one compressed peer blob can cost less than returning its FP32 rows.
+    // Price those dense experts on main first, leaving the peer room for small RAM experts.
+    if (!peer_reduce && n_tokens >= kHomeChunk) {
+        for (const auto& it : peer_items) {
+            if (it.rows * out_row <= (double) it.bytes) break;
+            ++out.pull_from_peer;
+            m_work0 += exp_work(it.rows);
+            m_ram_b0 += (double) it.bytes;
+        }
+    }
+    for (size_t i = out.pull_from_peer; i < peer_items.size(); ++i) {
+        const auto& it = peer_items[i];
         p_work0 += exp_work(it.rows);
         p_rows0 += it.rows;
     }
@@ -222,14 +255,14 @@ inline StqPeerSplit plan_stq_peer_split(double link0, double link1, double rows0
     };
 
     double tm0 = 0.0, tp0 = 0.0;
-    eval_times(m_work0, m_ram_b0, p_work0, 0.0, p_rows0, !peer_items.empty(), tm0, tp0);
+    eval_times(m_work0, m_ram_b0, p_work0, 0.0, p_rows0, p_rows0 > 0, tm0, tp0);
     double best_t = std::max(tm0, tp0);
 
-    if (tp0 > tm0 && !peer_items.empty()) {
-        // Peer is heavier (compute or P2P return rows): pull largest-row peer experts to main.
+    if (tp0 > tm0 && p_rows0 > 0) {
+        // When peer work dominates, try pulling more experts in the supplied order.
         double mw = m_work0, mb = m_ram_b0, pw = p_work0;
         int64_t pr = p_rows0;
-        for (size_t s = 1; s <= peer_items.size(); ++s) {
+        for (size_t s = out.pull_from_peer + 1; s <= peer_items.size(); ++s) {
             const StqPeerItem& it = peer_items[s - 1];
             const double w = exp_work(it.rows);
             mw += w;

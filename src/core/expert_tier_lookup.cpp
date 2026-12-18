@@ -46,8 +46,17 @@ void ExpertTier::apply(const PeerMove& m) {
     core::PeerExperts* p = peer_for(m.layer);   // m.slot is that card's local slot
     p->admit(m.layer, m.out, -1);
     p->admit(m.layer, m.in, m.slot);
-    ram_idx_[base + m.out] = m.place;
-    spare_[(size_t) m.layer] = ram_idx_[base + m.in];
+    if (rotate_peer_) {
+        auto& x = exchanges_[(size_t) m.layer];
+        auto& spare = x.spares[(size_t) m.place];
+        ram_compact_off_[base + m.out] = spare.offset;
+        spare.offset = ram_compact_off_[base + m.in];
+        ram_idx_[base + m.out] = ram_idx_[base + m.in];
+        x.pending = false;
+    } else {
+        ram_idx_[base + m.out] = m.place;
+        spare_[(size_t) m.layer] = ram_idx_[base + m.in];
+    }
     ram_idx_[base + m.in] = -1;
 }
 
@@ -441,7 +450,8 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
 }
 
 bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
-    if (homes_.peer == 0 || spare_[(size_t) layer] < 0) return false;
+    if (homes_.peer == 0 || (rotate_peer_ ? exchanges_[(size_t) layer].pending : spare_[(size_t) layer] < 0)) return false;
+    const uint64_t in_bytes = blob_bytes_at(layer, e);
     const size_t base = (size_t) layer * n_expert_;
     int32_t slot = -1;
     if (rotate_peer_) {
@@ -453,7 +463,9 @@ bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
         int lowest = score - policy.min_lead;
         uint64_t oldest = ~0ull;
         for (int64_t s = first; s < first + homes_.peer; ++s) {
-            const size_t index = base + peer_owner_[(size_t) s];
+            const int out = peer_owner_[(size_t) s];
+            if (blob_bytes_at(layer, out) != in_bytes) continue;
+            const size_t index = base + out;
             const uint64_t last = stamp_[index];
             if (last == tick_ || (last && tick_ - last < age)) continue;
             const int count = looks_[index];
@@ -479,15 +491,25 @@ bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
         // replaces has gone unused well longer than the main card's oldest
         if (slot < 0 || oldest + core::policy::kPeerMoveAge >= on_main) return false;
     }
-    const int32_t place = spare_[(size_t) layer];
-    spare_[(size_t) layer] = -1;
     const uint64_t slot_stride = s_.layers[(size_t) layer].blob_bytes;
+    int32_t place = spare_[(size_t) layer];
+    uint8_t* to = ram_[(size_t) layer];
+    if (rotate_peer_) {
+        auto& x = exchanges_[(size_t) layer];
+        const auto it = std::find_if(x.spares.begin(), x.spares.end(), [in_bytes](const auto& w) { return w.bytes == in_bytes; });
+        if (it == x.spares.end()) return false;
+        place = (int32_t) (it - x.spares.begin());
+        to += it->offset;
+        x.pending = true;
+    } else {
+        to += (size_t) place * slot_stride;
+        spare_[(size_t) layer] = -1;
+    }
     const int32_t out_e = peer_owner_[(size_t) slot];
-    const uint64_t in_bytes = blob_bytes_at(layer, e);
     const uint64_t out_bytes = out_e >= 0 ? blob_bytes_at(layer, out_e) : slot_stride;
     // `slot` is global (peer_owner_'s); the card is told its own number for it
     const int32_t local = core::policy::local_slot(blocks_, homes_.peer, layer, (int) (slot - (int64_t) layer * homes_.peer));
-    peer_moves_.push_back({layer, e, out_e, local, place, ram_[(size_t) layer] + (size_t) place * slot_stride, src,
+    peer_moves_.push_back({layer, e, out_e, local, place, to, src,
                            in_bytes, out_bytes});
     peer_owner_[(size_t) slot] = e;
     ++promoted_;

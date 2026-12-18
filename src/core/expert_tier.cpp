@@ -355,25 +355,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
         peer_slots = uniform_peer_slots;
         homes_ = core::policy::plan_homes(n_expert_, main_homes, peer_slots, ram_slots, ram_cap);
     }
-    // A compact per-expert pack normally pins the peer's homes. With uniform blobs in each layer
-    // we can exchange any two places and budget just one additional host place per layer. Decide
-    // before committing the RAM plan, leaving small-memory and mixed-width layouts untouched.
-    const auto& rotation = s_.peer_rotation;
-    const uint64_t with_spares = (uint64_t) (homes_.ram + 1) * one_each_ram;
-    rotate_peer_ = rotation.half_life > 0 && rotation.min_lead > 0 && rotation.protect_windows >= 0 &&
-                   s_.victim_half_life > 0 && !s_.diag_tier_frozen && !unified && peers_.size() == 1 &&
-                   homes_.main == 0 && homes_.peer > 0 && homes_.ram > 0 && homes_.file == 0 &&
-                   core::ram_tier_room(avail, tier_reserve, true) >= with_spares &&
-                   (!s_.resident_budget || s_.resident_budget >= with_spares);
-    for (int l = 0; rotate_peer_ && l < n_layers_; ++l) {
-        if (!has_per_expert(l)) { rotate_peer_ = false; break; }
-        for (int e = 0; e < n_expert_; ++e) {
-            if (blob_bytes_at(l, e) == s_.layers[(size_t) l].blob_bytes) continue;
-            rotate_peer_ = false;
-            break;
-        }
-    }
-    const bool use_compact_est = !rotate_peer_ && any_per_expert && homes_.ram > 0 && homes_.file == 0;
+    const bool use_compact_est = any_per_expert && homes_.ram > 0 && homes_.file == 0;
     const uint64_t est_ram_bytes =
         use_compact_est ? ((homes_.main + homes_.peer) > 0 ? cold_ram_bytes(homes_.main + homes_.peer) : compact_ram_total)
                         : (uint64_t) (homes_.ram + 1) * one_each_ram;
@@ -449,10 +431,41 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
             homes_.file = n_expert_ - homes_.main - homes_.peer - homes_.ram;
         }
     }
-    if (rotate_peer_) {
-        basalt::log::info(s_.area.c_str(), "peer rotation: %d rows, lead %d, protect %d windows, %llu MiB RAM spares",
-                          rotation.half_life, rotation.min_lead, rotation.protect_windows,
-                          (unsigned long long) (one_each_ram >> 20));
+    // The peer slots have their final widths now. An outgoing expert lands in a spare of
+    // its own width, then the incoming expert's old host place becomes that width's spare.
+    const auto& rotation = s_.peer_rotation;
+    if (peer_compact_ && peers_.size() == 1 && homes_.peer > 0 && homes_.ram > 0 && !unified &&
+        rotation.half_life > 0 && rotation.min_lead > 0 && rotation.protect_windows >= 0 &&
+        s_.victim_half_life > 0 && !s_.diag_tier_frozen) {
+        exchanges_.resize((size_t) n_layers_);
+        bool complete = true;
+        uint64_t host = 0, spares = 0;
+        for (int l = 0; l < n_layers_; ++l) {
+            if (!has_per_expert(l)) { complete = false; break; }
+            auto& widths = exchanges_[(size_t) l].spares;
+            const int lead = homes_.main > 0 ? 0 : (int) base_n(l);
+            for (int r = 0; r < n_expert_; ++r) {
+                const uint64_t bytes = blob_bytes_at(l, ranked(l, r));
+                const auto place = core::policy::place_of_rank(homes_, lead, r);
+                if (place == core::policy::Place::Ram) host += bytes;
+                if (place != core::policy::Place::Peer) continue;
+                if (std::none_of(widths.begin(), widths.end(), [bytes](const auto& w) { return w.bytes == bytes; })) {
+                    widths.push_back({bytes, 0});
+                    spares += bytes;
+                }
+            }
+        }
+        const uint64_t total_bytes = host + spares;
+        rotate_peer_ = complete && core::ram_tier_room(avail, tier_reserve, true) >= total_bytes &&
+                       (!s_.resident_budget || s_.resident_budget >= total_bytes);
+        if (rotate_peer_) {
+            reads.planned_ram_bytes = planned_before + total_bytes;
+            basalt::log::info(s_.area.c_str(), "peer rotation: %d rows, lead %d, protect %d windows, %llu MiB RAM spares",
+                              rotation.half_life, rotation.min_lead, rotation.protect_windows,
+                              (unsigned long long) (spares >> 20));
+        } else {
+            exchanges_.clear();
+        }
     }
     if (!peers_.empty()) peer_set_homes(homes_.peer);
     res_.assign((size_t) n_layers_ * n_expert_, -1);

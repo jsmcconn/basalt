@@ -305,7 +305,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
         max_stq_blob = std::max(max_stq_blob, tl.blob_bytes);
         for (uint64_t b : tl.expert_bytes) max_stq_blob = std::max(max_stq_blob, b);
     }
-    // Pool the two cards' hot experts on uniform STQ packs. The tier checks RAM and slot compatibility.
+    // Rotate hot STQ experts within each slot width when the host tier can back the exchanges.
     if (has_stq_layer) s.peer_rotation = {64, 3, 18};
     if (has_stq_layer && s.share_max_tokens > 0) {
         StqPeerPrefill::Dims sp;

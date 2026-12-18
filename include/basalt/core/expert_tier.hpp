@@ -112,7 +112,7 @@ struct ExpertTierSpec {
     /// counts, hits too, and the counts halve every N tokens), the one used longest ago among equals: an expert that recurs
     /// over hundreds of tokens keeps its slot through a run of experts that come once.
     int victim_half_life = 0;
-    /// Optional admission policy for uniform, RAM-backed peer layers. A recently used peer expert stays
+    /// Optional admission policy for equal-width exchanges in RAM-backed peer layers. A recently used peer expert stays
     /// resident, and a repeat miss must exceed its victim by at least min_lead lookups to take its place.
     struct PeerRotation {
         int half_life = 0;   ///< verified rows between halvings of the shared lookup scores (0 disables rotation)
@@ -631,7 +631,13 @@ private:
     std::vector<std::unique_ptr<core::PeerExperts>> peers_;   ///< [card] the second cards, each holding blocks_'s layers
     std::vector<std::unique_ptr<prefill::PeerShare>> shares_; ///< [card] the prompt share on the same card
     std::vector<uint64_t> peer_init_room_;                    ///< [card] free peer VRAM before open_slots
-    bool rotate_peer_ = false;  ///< one RAM swap place per layer fits and all of its slots are interchangeable
+    struct PeerExchange {
+        struct Spare { uint64_t bytes, offset; };
+        std::vector<Spare> spares;   ///< one compact RAM place per peer width
+        bool pending = false;        ///< at most one exchange in flight per layer
+    };
+    std::vector<PeerExchange> exchanges_;
+    bool rotate_peer_ = false;
     bool peer_compact_ = false;                               ///< true when peer slots use exact v8 per-expert sizes
     uint64_t peer_prefill_keep(uint64_t room) const {
         if (s_.peer_prefill_reserve_bytes == 0) return 0;

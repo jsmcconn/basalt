@@ -29,6 +29,8 @@ static int g_fail = 0;
         }                                                                     \
     } while (0)
 
+#include "expert_tier_rotation.hpp"
+
 namespace {
 
 constexpr int kLayers = 3, kExperts = 48, kSlots = 8, kDim = 256, kQ4K = 12;
@@ -839,7 +841,7 @@ int main() {
                                 sp.name = expect_compact ? "test-v8-peer-compact" : "test-v8-peer-spill";
                                 sp.diag_tier_ram = diag_ram;
                                 sp.diag_tier_vram = 8;
-                                sp.peer_rotation = {64, 3, 18};  // mixed sizes must stay compact
+                                sp.peer_rotation = {64, 3, 18};
                                 sp.layer_weights.clear();
                                 sp.lend_segment = 0;
                                 sp.peer_reserve_mib = tight_reserve;
@@ -884,87 +886,8 @@ int main() {
                             int compact_h = 0, spill_h = 0;
                             run_peer_case(kExperts, /*expect_compact=*/true, compact_h);
                             run_peer_case(2, /*expect_compact=*/false, spill_h);
-                            // A uniform v8 tier can rotate RAM and peer homes. Use the same random byte
-                            // fixture with uniform offsets. Move a different expert in each layer each pass.
-                            auto rotate = [&] {
-                                auto sp = s3;
-                                sp.name = "test-v8-peer-rotation";
-                                sp.diag_tier_vram = 8;
-                                sp.layer_weights.clear();
-                                sp.lend_segment = 0;
-                                sp.admit_margin = 12;
-                                sp.peer_rotation = {64, 3, 18};
-                                sp.peer_reserve_mib = (int) (f1_mib - 15);
-                                sp.gpus.mode = program::GpuMode::Peer;
-                                sp.gpus.cards.resize(2);
-                                sp.gpus.cards[0].device = 0;
-                                sp.gpus.cards[1].device = 1;
-                                const size_t bytes = L_sm.bytes;
-                                for (int l = 0; l < k3Layers; ++l) {
-                                    auto& layer = sp.layers[(size_t) l];
-                                    layer.gu_type = layer.d_type = kQ4K;
-                                    layer.offset = l * kExperts * bytes;
-                                    layer.blob_bytes = bytes;
-                                    for (int e = 0; e < kExperts; ++e) {
-                                        layer.expert_gu_type[e] = layer.expert_up_type[e] = layer.expert_d_type[e] = kQ4K;
-                                        layer.expert_offset[e] = e * bytes;
-                                        layer.expert_bytes[e] = bytes;
-                                    }
-                                }
-                                core::ExpertTier tp(sp);
-                                core::LoadPlan pl;
-                                core::ExpertTier::Reserve rp;
-                                core::Loader ld;
-                                bool okp = tp.open(rp, h_rows, pl, err) && ld.run(pl, err) && tp.attach(err);
-                                CHECK(okp);
-                                if (!okp) return;
-                                const int homes = tp.peer_homes();
-                                CHECK(homes > 0 && homes < kExperts - 8);
-                                if (homes < 1 || homes >= kExperts - 8) return;
-                                std::vector<uint8_t> buf(bytes);
-                                for (int pass = 0; pass < 8; ++pass) {
-                                    int32_t incoming[k3Layers];
-                                    for (int l = 0; l < k3Layers; ++l) {
-                                        int e = 0;
-                                        while (e < kExperts && !tp.locate(l, e).pinned) ++e;
-                                        CHECK(e < kExperts);
-                                        if (e == kExperts) return;
-                                        incoming[l] = e;
-                                    }
-                                    for (int rep = 0; rep < 3; ++rep) {
-                                        tp.begin_token(1);
-                                        for (int l = 0; l < k3Layers; ++l) {
-                                            core::ExpertTier::Lookup lk;
-                                            CHECK(tp.lookup(l, incoming + l, 1, lk, err));
-                                            CHECK(!lk.dev[0] && !lk.peer[0] && lk.host[0]);
-                                            tp.promote(l, lk);
-                                            tp.pump(-1, 3);
-                                        }
-                                    }
-                                    tp.settle();
-                                    for (int l = 0; l < k3Layers; ++l) {
-                                        CHECK(tp.locate(l, incoming[l]).peer != nullptr);
-                                        int found = 0;
-                                        for (int e = 0; e < kExperts; ++e) {
-                                            const auto src = tp.locate(l, e);
-                                            const auto* want = v3_data.data() + (l * kExperts + e) * bytes;
-                                            if (src.pinned) {
-                                                CHECK(std::memcmp(src.pinned, want, bytes) == 0);
-                                                continue;
-                                            }
-                                            found += src.peer != nullptr;
-                                            if (src.peer) cudaSetDevice(1);
-                                            CHECK(cudaMemcpy(buf.data(), src.peer ? src.peer : src.dev, bytes,
-                                                             cudaMemcpyDeviceToHost) == cudaSuccess);
-                                            cudaSetDevice(0);
-                                            CHECK(std::memcmp(buf.data(), want, bytes) == 0);
-                                        }
-                                        CHECK(found == homes);
-                                    }
-                                }
-                                std::printf("expert_tier_test: uniform peer rotation bytes checked\n");
-                            };
-                            rotate();
+                            check_rotation(s3, h_rows, v3_data, f1_mib, false);
+                            check_rotation(s3, h_rows, v3_data, f1_mib, true);
                             CHECK(compact_h > spill_h);
                             std::printf("expert_tier_test: v8 peer compact ok (compact=%d > spill_uniform=%d homes/layer)\n",
                                         compact_h, spill_h);

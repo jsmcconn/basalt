@@ -117,6 +117,16 @@ modes it runs.
   refused. The peer computes its experts in every decode window and its share of each prompt chunk. An sm_89 peer is taken in a
   `-DPEER_ADA=ON` build, and an sm_86 or sm_80 peer in a `-DPEER_AMPERE=ON` build ([older peer card](../configuration/gpus.md#an-older-peer-card)). Best for strongly asymmetric pairs (such as a large main card with a smaller/slower peer) or
   three to five cards.
+- **BF16 output projection.** In peer mode two cards with matching compute capability, SM count and peer access can
+  share the output projection. The peer computes 7/16 of the vocabulary for up to eight rows and the single-request
+  drafter. The main card keeps the complete matrix for fallback. At 129280 by 5120, peer weights cost about 0.54 GiB.
+  The same packed activations and per-row dot products preserve the output bits for identical inputs.
+- **Mixed STQ placement.** With one expert peer, a complete in-memory tier, a ranking and sufficient pinned RAM,
+  matching slots across layers can retain directly fetched experts. The tier reserves RAM backing for replaceable
+  peer slots within the resident budget. It retires borrowed mappings before resizing the main arena for prompts or KV.
+  Placement can change CPU versus GPU rounding. Routing, precision and target verification are unchanged.
+- **Window scheduling.** Eligible warm multi-row windows can enqueue the next captured layer before the CPU join.
+  The existing dependency on the completed expert sum still gates execution.
 - **Split:** a two-card layer split: the first card runs embeddings, vision, and layers `0..cut-1`, the second runs layers `cut..39`
   with the output head and sampling; each card runs its own expert tier over one shared CPU expert pool, and the DSpark drafter is
   placed dynamically on whichever card balances memory better (streaming target features asynchronously across the cut). The cut is

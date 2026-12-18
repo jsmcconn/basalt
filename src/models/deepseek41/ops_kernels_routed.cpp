@@ -64,6 +64,10 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     core::ExpertTier::Lookup lk;
     if (!tier_->lookup(tl, uniq, nu, lk, err)) return false;
     const int n_fetched = tier_->fetch_rows(tl, lk, start);
+    if (tier_->fetch_failed()) {
+        err = "expert transfer failed";
+        return false;
+    }
     // the second card's plan first: its share waits for it, and its rows are the last of the two cards' to land; the
     // experts it fetched over its own link are planned beside the ones it holds
     if (peer) {
@@ -223,7 +227,10 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
             return false;
         }
         if (n_fetched) {
-            tier_->await_fetch(st);
+            if (!tier_->await_fetch(st)) {
+                err = "expert transfer wait failed";
+                return false;
+            }
             const bool ok = dispatch_v8(true, ex_plan2_);
             tier_->release_fetch(st);
             if (!ok) return false;
@@ -253,7 +260,10 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
         if (nhits) gpu_share_L(L, plan, ex_plan_, nhits, entries);
         if (n_fetched) {
             const int ng = make_plan(plan, true, entries);
-            tier_->await_fetch(st);
+            if (!tier_->await_fetch(st)) {
+                err = "expert transfer wait failed";
+                return false;
+            }
             gpu_share_L(L, plan, ex_plan2_, ng, entries);
             tier_->release_fetch(st);
         }
@@ -272,6 +282,12 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
         kernels::wait_word(d_join_, jw.value, stream);
     }
     weighted_sum_window(rp, w, T, K, n, out, stream, shared_out);
+    // The callback may submit the next layer on this stream. All current ids have
+    // been consumed. Reset them before the next graph can publish, and place the
+    // fill fence before that graph even if the CPU has yet to request a promotion.
+    for (int r = 0; r < T * K; ++r) h_ids_[r] = kIdPending;
+    const bool early_gap = overlap_fn_ != nullptr;
+    if (early_gap) tier_->mark_gap(st, cpu || reading);
     // Run any deferred host overlap work while GPU, peer, and CPU experts are all executing concurrently.
     bool overlap_ok = true;
     if (overlap_fn_) {
@@ -292,10 +308,9 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     if (cpu || reading) tier_->promote(tl, lk);
     if (peer && !peer->finish(nullptr, err)) return false;
     jw.raise();
-    tier_->mark_gap(st);   // the promotions' copies start behind the sum, overlapping the next layer's attention/head
+    if (!early_gap) tier_->mark_gap(st);
     tier_->pump(-1, 2 + T);
-    for (int r = 0; r < T * K; ++r) h_ids_[r] = kIdPending;
-    sc_->ids_read = false;
+    sc_->ids_read = !overlap_ok;
     return overlap_ok;
 }
 
@@ -304,6 +319,7 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
 void KernelOps::await_ids(cudaStream_t st, int n_ids) {
     if (sc_->ids_read) {   // a layer that failed left its ids behind
         core::window_sync::host_sync(st);
+        for (int k = n_ids; k < kLookupK; ++k) h_ids_[k] = kIdPending;
         return;
     }
     sc_->ids_read = true;
@@ -361,6 +377,10 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
     core::ExpertTier::Lookup lk;
     if (!tier_->lookup(tl, h_ids_, K, lk, err)) return false;
     const int n_fetched = tier_->fetch(tl, lk);
+    if (tier_->fetch_failed()) {
+        err = "expert transfer failed";
+        return false;
+    }
     // the second card's plan first: its share waits for it, and its rows are the last of the two cards' to land; the
     // experts it fetched over its own link are planned beside the ones it holds
     if (peer) {
@@ -492,7 +512,10 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
         };
         dispatch_v8(false, ex_plan_);
         if (n_fetched) {
-            tier_->await_fetch(st);
+            if (!tier_->await_fetch(st)) {
+                err = "expert transfer wait failed";
+                return false;
+            }
             dispatch_v8(true, ex_plan2_);
             tier_->release_fetch(st);
         }
@@ -545,7 +568,10 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
         if (n_fetched) {
             ExpertPlan plan2;
             make_plan(plan2, true);
-            tier_->await_fetch(st);
+            if (!tier_->await_fetch(st)) {
+                err = "expert transfer wait failed";
+                return false;
+            }
             put_words(&plan2, ex_plan2_, (int) (sizeof(ExpertPlan) / 4), stream);
             ExpertPlan* dp = (ExpertPlan*) ex_plan2_;
             kernels::native_expert_grouped_clamped(L, g_.clamp_exp[(size_t) il], dp->ptr, dp->start, dp->ng, dp->dst,

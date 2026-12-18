@@ -268,6 +268,7 @@ bool DsparkDrafter::Impl::read(const core::FileRange& section, const std::string
     }
     const int head_dev = main.card_device(main.head_card());
     head.type = h->type;
+    main_head = h;
     if (device == head_dev) {
         head.p = h->ptr;
         head_on_main = true;

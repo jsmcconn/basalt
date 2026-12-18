@@ -314,6 +314,7 @@ private:
     }
 
     int graph_row(int T) const { return T - 1; }
+    cudaGraphExec_t& head_graph(int il, int T, bool with_prev_tail);
     bool run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T = 1);
     bool run_tail(int il, int64_t pos, int T = 1) {
         return run_graph(tail_g_[(size_t) graph_row(T) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });

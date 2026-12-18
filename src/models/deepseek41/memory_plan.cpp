@@ -87,6 +87,8 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // the session's own buffers before the tier opens: its expert staging and the drafter's weights beside it (its
     // scratch comes later, within the tier's reserve)
     c.workspace = m.session_bytes();
+    const bool split_head = m.head_split_device() >= 0;
+    if (split_head) c.workspace += HeadSplit::main_bytes(g.n_vocab);
     if (req.draft && !m.pack_.dspark.empty()) {
         uint64_t dsp = 0;
         if (dspark_weight_bytes(m.pack_, req.draft_experts, req.profile_dir, dsp, err)) c.weights += dsp;
@@ -125,7 +127,8 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;
     peers.rooms = ask.cards;
-    peers.keep = core::PeerExperts::device_overhead_bytes(spec.n_embd, spec.n_ff);
+    peers.keep = core::PeerExperts::device_overhead_bytes(spec.n_embd, spec.n_ff) +
+                 (split_head ? HeadSplit::peer_bytes(g.n_embd, g.n_vocab) : 0);
     peers.reserve = (uint64_t) spec.peer_reserve_mib << 20;
     for (size_t i = 0; i < spec.peer_reserves_mib.size(); ++i) peers.reserves.push_back((uint64_t) spec.peer_reserve_for(i) << 20);
     model::plan_tier_card(c, t, g.n_layers, "deepseek41: not enough device memory for the expert tier", p, req.gpus.mode == program::GpuMode::Peer ? &peers : nullptr);

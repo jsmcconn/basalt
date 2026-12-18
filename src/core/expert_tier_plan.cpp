@@ -114,6 +114,7 @@ bool ExpertTier::finish_bulk() {
 }
 
 void ExpertTier::restore_enqueue(bool ranked_too) {
+    release_guests();
     if (recall_.empty()) recall_.resize((size_t) n_layers_);
     if (!base_ready()) return;   // cache_ may have been zeroed on stream 0, off copy_stream_
     const int64_t nb = base_slots();
@@ -124,6 +125,7 @@ void ExpertTier::restore_enqueue(bool ranked_too) {
         for (int64_t s = xlo; ext_per_layer_ && s < xlo + ext_per_layer_; ++s) empty += owner_[(size_t) s] < 0;
         const auto held = [&](int e) {   // resident, or claimed and not landed yet
             if (res_[(size_t) l * n_expert_ + e] >= 0) return true;
+            if (!peer_copies_.empty() && peer_for(l)->slot_ptr(l,e)) return true;
             for (int64_t s = lo; s < lo + live_n(l); ++s)
                 if (owner_[(size_t) s] == e) return true;
             for (int64_t s = xlo; ext_per_layer_ && s < xlo + ext_per_layer_; ++s)
@@ -169,6 +171,7 @@ bool ExpertTier::restore(bool ranked_too) {
 void ExpertTier::shrink() {
     if (ext_per_layer_ == 0) return;
     settle();
+    release_guests();
     const int64_t nb = base_slots();
     for (int l = 0; l < n_layers_; ++l) recall(l, nb + (int64_t) l * ext_per_layer_, ext_per_layer_);
     for (int64_t s = nb; s < (int64_t) owner_.size(); ++s) {
@@ -186,6 +189,7 @@ void ExpertTier::lend_all() {
     shrink();
     if (lent_per_layer_ > 0 || !cache_.valid() || homes_.main > 0) return;
     settle();
+    release_guests();
     for (int l = 0; l < n_layers_; ++l) recall(l, base_lo_[(size_t) l], live_n(l));
     std::fill(res_.begin(), res_.end(), -1);
     owner_.clear();
@@ -485,6 +489,7 @@ bool ExpertTier::lend(uint64_t bytes) {
         keep[(size_t) l] = k;
     }
     settle();
+    release_guests();
     const int64_t had = slots();
     keep_hottest(keep);
     shrink();
@@ -647,6 +652,7 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
 
 void ExpertTier::grow_start() {
     if (ext_per_layer_ > 0 || ext_n_ < 1 || per_layer_ >= n_expert_ || !cache_.valid() || !base_ready()) return;
+    release_guests();
     const int64_t n = ext_n_;
     std::vector<int64_t> slot_bytes;
     std::vector<uint64_t> caps;

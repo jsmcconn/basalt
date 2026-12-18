@@ -282,6 +282,7 @@ bool DsparkDrafter::draft_begin(int w, int32_t anchor, int64_t pos, int n_out, s
         cudaEventRecord(d.ev0, d.st);
         if (!d.launch(d.g_body, [&] { d.run_body(); }, err)) return false;
         cudaEventRecord(d.ev_body, d.st);
+        if (d.split_head()) dense_f32(*d.main_head, d.normed, d.xq, d.logits, kN, d.main.geo().n_vocab, n_out, d.st);
         cudaGraphExec_t& head_g = stochastic ? d.g_head_draw[n_out] : d.g_head[n_out];
         if (!d.launch(head_g, [&] { d.run_head(n_out, stochastic); }, err)) return false;
         cudaEventRecord(d.ev1, d.st);

@@ -544,9 +544,14 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
                        (!s_.resident_budget || s_.resident_budget >= total_bytes);
         if (rotate_peer_) {
             reads.planned_ram_bytes = planned_before + total_bytes;
-            basalt::log::info(s_.area.c_str(), "peer rotation: %d rows, lead %d, protect %d windows, %llu MiB RAM spares",
-                              rotation.half_life, rotation.min_lead, rotation.protect_windows,
-                              (unsigned long long) (spares >> 20));
+            if (!reuse_.empty()) {
+                basalt::log::info(s_.area.c_str(), "peer rotation: pooled direct admissions, %llu MiB RAM backing",
+                                  (unsigned long long) (spares >> 20));
+            } else {
+                basalt::log::info(s_.area.c_str(), "peer rotation: %d rows, lead %d, protect %d windows, %llu MiB RAM spares",
+                                  rotation.half_life, rotation.min_lead, rotation.protect_windows,
+                                  (unsigned long long) (spares >> 20));
+            }
         } else {
             exchanges_.clear();
         }

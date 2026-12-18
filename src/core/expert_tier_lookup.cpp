@@ -131,7 +131,11 @@ void ExpertTier::release_guests() {
 }
 
 void ExpertTier::pool_victims() {
-    if (reuse_.empty() || !finish_bulk()) return;
+    if (reuse_.empty()) return;
+    if (!finish_bulk()) {
+        classes_.clear();
+        return;
+    }
     guests_.resize(owner_.size(),-1);
     for (auto& c : classes_) {
         c.main.clear();

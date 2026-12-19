@@ -399,10 +399,10 @@ bool PeerExperts::scratch_fits(uint64_t bytes) const {
            aligned > 0 && scratch_off_ + aligned <= scratch_total_bytes_;
 }
 
-const uint8_t* PeerExperts::fetch(int64_t expert, const uint8_t* src, uint64_t bytes) {
+const uint8_t* PeerExperts::fetch(int64_t expert, const uint8_t* src, uint64_t bytes, int32_t slot) {
     if (!scratch_fits(bytes)) return nullptr;
     const uint64_t aligned = (bytes + 255ull) & ~uint64_t(255u);
-    uint8_t* dst = scratch_base_ + scratch_off_;
+    uint8_t* dst = slot < 0 ? scratch_base_ + scratch_off_ : slot_ptr(slot);
     On on(device_);
     cudaError_t status = cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, fetch_);
     if (status == cudaSuccess) {
@@ -428,6 +428,12 @@ bool PeerExperts::fetched(int64_t expert) const {
     for (int s = 0; s < scratch_used_; ++s)
         if (scratch_[(size_t) s] == expert) return true;
     return false;
+}
+
+bool PeerExperts::drain_fetch() {
+    if (!fetch_) return true;
+    On on(device_);
+    return cudaStreamSynchronize(fetch_) == cudaSuccess;
 }
 
 bool PeerExperts::fetch_busy() const {

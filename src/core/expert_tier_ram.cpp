@@ -93,6 +93,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                     peer_for(l)->admit(l, e, local);
                     peer_owner_[(size_t) slot] = e;
                     device_home[idx] = local;   // the load sink finds the card from the layer
+                    if (!peer_copies_.empty() && peer_copies_[slot] >= 0) held.push_back(e);
                     break;
                 }
                 case core::policy::Place::Ram: held.push_back(e); break;
@@ -108,9 +109,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     ram_compact_off_.assign((size_t) n_layers_ * n_expert_, 0);
     if (cover_ > 0) {
         for (int l = 0; l < n_layers_; ++l) {
-            // When all RAM-homed experts of a v8 layer stay pinned in RAM with zero file spill,
-            // pack them contiguously at their exact sizes (0 spare needed, saving ~35-45% RAM).
-            // With homes_.main > 0, spare_[l] = -1 keeps GPU homes pinned while ext_ copies remain dynamic LRU.
+            // The main homes stay pinned. Only a rotating peer uses extra compact places.
             if (has_per_expert(l) && homes_.file == 0) {
                 ram_compact_[(size_t) l] = 1;
                 spare_[(size_t) l] = -1;
@@ -120,6 +119,12 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                     if (ram_idx_[idx] >= 0) {
                         ram_compact_off_[idx] = off;
                         off += blob_bytes_at(l, e);
+                    }
+                }
+                if (rotate_peer_) {
+                    for (auto& w : exchanges_[(size_t) l].spares) {
+                        w.offset = off;
+                        off += w.bytes;
                     }
                 }
                 ram_compact_span_[(size_t) l] = off;
@@ -588,6 +593,7 @@ void ExpertTier::seed_copies_enqueue(int64_t n_each, bool base_shares) {
         for (int64_t r = 0, placed = 0; r < n_expert_ && placed < n; ++r) {
             const int e = ranked(l, (int) r);
             if (!pinned(l, e) || res_[(size_t) l * n_expert_ + e] >= 0) continue;
+            if (!peer_copies_.empty() && peer_for(l)->slot_ptr(l,e)) continue;
             if (!bulk_place(l, e)) {
                 if (sized) continue;
                 break;

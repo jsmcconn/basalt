@@ -168,6 +168,12 @@ const int32_t* Session::batch_draw(const model::BatchView& v, int i, std::string
 // where the engine is served.
 bool Session::batch_end(std::optional<cudaError_t> synced) {
     const bool ok = synced == cudaSuccess;
+    if (!ok) {
+        for (int c = 0; c < nc_; ++c) {
+            set_card(c);
+            if (auto& tier = m_.shared_tier(c).tier) tier->recover_fetch();
+        }
+    }
     set_card(0);
     return ok;
 }

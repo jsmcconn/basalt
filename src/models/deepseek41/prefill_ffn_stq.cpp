@@ -148,8 +148,10 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, const int32_t* id
                     ram_elig.push_back(ae);
                 }
             }
-            std::sort(peer_list.begin(), peer_list.end(),
-                      [](const ActiveExp& a, const ActiveExp& b) { return a.ne > b.ne; });
+            const bool spread = !use_reduce && !is_split_peer && T >= prefillp::kHomeChunk;
+            std::sort(peer_list.begin(), peer_list.end(), [spread](const ActiveExp& a, const ActiveExp& b) {
+                return spread ? prefillp::denser(a.ne, a.ebytes, b.ne, b.ebytes) : a.ne > b.ne;
+            });
             if (use_reduce) {
                 // With peer-side reduction, output P2P volume is fixed at [T], so offload RAM-only experts first and
                 // largest-row experts first to maximize peer compute per transferred blob.
@@ -183,9 +185,9 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, const int32_t* id
                              peer_list.begin() + (ptrdiff_t) split.pull_from_peer);
                 peer_list.erase(peer_list.begin(), peer_list.begin() + (ptrdiff_t) split.pull_from_peer);
             }
-            peer_list.insert(peer_list.end(), ram_elig.begin(),
-                             ram_elig.begin() + (ptrdiff_t) split.give_from_ram);
-            other.insert(other.end(), ram_elig.begin() + (ptrdiff_t) split.give_from_ram, ram_elig.end());
+            const auto split_at = ram_elig.begin() + (ptrdiff_t) split.give_from_ram;
+            prefillp::append_stq(peer_list, ram_elig.begin(), split_at, spread);
+            prefillp::append_stq(other, split_at, ram_elig.end(), spread);
         } else {
             other.insert(other.end(), ram_list.begin(), ram_list.end());
         }

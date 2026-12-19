@@ -64,6 +64,11 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             }
         }
     }
+    const auto& sampling = slot_sampling[(size_t) b];
+    if (lone_round && (sampling.greedy || sampling.temperature <= 0.f) && !is_tree && !w.from_sfx && sl.n_dr > 0) {
+        const int width = s.greedy_draft_width(sl.x, sl.p, sl.dr, sl.dprob, sl.n_dr);
+        if (width > 0) w.T = std::max(1, std::min({width, most, sl.n_dr + 1}));
+    }
     int T = w.T;
     std::copy(sl.dprob, sl.dprob + std::min(T - 1, sl.n_dr), w.chance);
     w.win.assign((size_t) std::max(T, most), 0);
@@ -298,6 +303,10 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     w.line = line;
     w.fin = fin;
     w.want = fin == nullptr && s.max_window() > 1 ? drafts_ahead(T, s.max_window()) : 0;
+    if (w.want > 0 && lone_round && (slot_sampling[(size_t) b].greedy || slot_sampling[(size_t) b].temperature <= 0.f)) {
+        const int lookahead = s.greedy_lookahead();
+        if (lookahead > 0) w.want = std::min(lookahead, s.max_window() - 1);
+    }
     // a lone slot as the solo loop: no drafter pass when prompt lookup already holds a long, reliable match at the new tail
     // (the token test is the window's own room, not LONG_ORDER: a lookup proposal never holds more than max_window() - 1
     // tokens, so a fixed LONG_ORDER test could only pass from a window of 9 up, never in a window of 8)

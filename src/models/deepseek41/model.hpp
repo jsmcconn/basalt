@@ -16,6 +16,7 @@
 #include "basalt/models/deepseek41/attn_index.hpp"
 #include "basalt/models/deepseek41/vision.hpp"
 #include "basalt/vision/mmproj.hpp"
+#include "models/deepseek41/head_split.hpp"
 #include "models/deepseek41/pack.hpp"
 #include "models/deepseek41/prompt_host.hpp"
 #include "models/deepseek41/prefill_plan.hpp"
@@ -43,12 +44,14 @@ struct DevTensor {
     uint64_t bytes = 0;
     int device = 0;
     std::vector<uint64_t> shape;
+    HeadSplit* split = nullptr;   ///< the output matrix whose last rows a second card multiplies
 };
 
 /// y[c][r] = W[r] . x[c] for `ncols` float columns, quantized through `scratch_q8_1`, whatever W's type.
 inline void dense_f32(const DevTensor& w, const float* x, void* scratch_q8_1, float* y, int n_in, int n_out, int ncols,
                       void* stream) {
     kernels::native_quantize_q8_1(x, scratch_q8_1, n_in, ncols, stream);
+    if (w.split && w.split->run(scratch_q8_1, y, ncols, stream)) return;
     kernels::native_mmvq(w.type, w.ptr, scratch_q8_1, y, n_in, n_out, ncols, stream);
 }
 
@@ -216,13 +219,18 @@ private:
 
     /// Opens the pack and allocates every dense tensor, their reads queued in `reads`.
     bool load(core::LoadPlan& reads, bool ple_ram, std::string& err);
+    /// The second card that multiplies a share of the output head (HeadSplit), -1 when the head stays whole.
+    int head_split_device() const;
+    /// Takes the split head's buffers on both cards and queues the peer's rows behind the matrix's own read.
+    void plan_head_split(core::LoadPlan& reads);
 
     core::LoadPlan* planning_ = nullptr;
     CacheFormat cache_format_ = CacheFormat::Fp8;
     Pack pack_;
     model::ModelDesc desc_;
     std::map<std::string, DevTensor> dev_;
-    void* vhead_proxy_ = nullptr;             ///< 2-bit proxy of Q6_K output.weight on card_device(head_card())
+    std::unique_ptr<HeadSplit> head_split_;   ///< gpu-mode peer: output.weight's split, which its DevTensor names once it runs
+    void* vhead_proxy_ = nullptr;            ///< 2-bit proxy of Q6_K output.weight on card_device(head_card())
     void* vhead_ws_ = nullptr;                ///< shared 256 KiB scratch for kernels::q6k_vhead on head_card()
     std::string diag_dump_, path_;
     int diag_tier_ram_ = -1, diag_tier_vram_ = -1;

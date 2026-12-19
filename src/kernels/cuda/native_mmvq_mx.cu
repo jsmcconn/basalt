@@ -491,7 +491,10 @@ void launch_grouped(const void* weights, const void* x_q8_1, float* y, int n_in,
     const auto* w = static_cast<const uint8_t*>(weights);
     const auto* x = static_cast<const uint32_t*>(x_q8_1);
     const auto s = static_cast<cudaStream_t>(stream);
-    if (ct == 1) launch_pdl(mx_mmvq_grouped_kernel<TY, 1>, grid, threads, 0, s, w, x, y, n_in, n_out, n_groups, ncols);
+    // DeepSeek 4.1 output projection on SM120. Widen the burst per row, retaining the same reduction tree.
+    if (BASALT_CUDA_CC == 120 && ct == 1 && n_in == 4096 && n_out == 1024 && n_groups == 8)
+        launch_pdl(mx_mmvq_grouped_kernel<TY, 1, 16>, grid, dim3(512), 0, s, w, x, y, n_in, n_out, n_groups, ncols);
+    else if (ct == 1) launch_pdl(mx_mmvq_grouped_kernel<TY, 1>, grid, threads, 0, s, w, x, y, n_in, n_out, n_groups, ncols);
     else if (ct == 2) launch_pdl(mx_mmvq_grouped_kernel<TY, 2>, grid, threads, 0, s, w, x, y, n_in, n_out, n_groups, ncols);
     else launch_pdl(mx_mmvq_grouped_kernel<TY, 4>, grid, threads, 0, s, w, x, y, n_in, n_out, n_groups, ncols);
     const cudaError_t e = cudaGetLastError();

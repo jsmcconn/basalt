@@ -89,6 +89,7 @@ struct ArgmaxWs {
     float val[kArgmaxBlocks];
     int idx[kArgmaxBlocks];
     unsigned done;
+    float runner[kArgmaxBlocks];
 };
 
 // First largest value wins on ties (lowest index), as a sequential scan with a strict > does.
@@ -144,8 +145,67 @@ __global__ void k_argmax(const float* x, int n, int* out, ArgmaxWs* ws) {
     if (threadIdx.x == 0) *out = bi == 0x7fffffff ? 0 : bi;
 }
 
-}  // namespace
+// Merge disjoint partitions, counting a tie at two indices as a zero gap.
+// Exclude invalid shuffle lanes so a maximum never becomes its own runner-up.
+struct PairMax {
+    float best, second;
+    int idx;
+    __device__ void merge(float x, int j, float y) {
+        if (better(x, j, best, idx)) {
+            second = fmaxf(best, y);
+            best = x;
+            idx = j;
+        } else
+            second = fmaxf(second, x);
+    }
+    __device__ void reduce() {
+        for (int off = 16; off; off >>= 1) {
+            float b = __shfl_down_sync(0xffffffffu, best, off);
+            float r = __shfl_down_sync(0xffffffffu, second, off);
+            int i = __shfl_down_sync(0xffffffffu, idx, off);
+            if ((threadIdx.x & 31) + off < 32) merge(b, i, r);
+        }
+    }
+};
+__global__ void k_proposal_max(const float* x, int n, int* out, float* gap, ArgmaxWs* ws) {
+    __shared__ PairMax part[8];
+    __shared__ bool last;
+    PairMax p = {-INFINITY, -INFINITY, 0x7fffffff};
+    for (int i = blockIdx.x * 256 + threadIdx.x; i < n; i += gridDim.x * 256) p.merge(x[i], i, -INFINITY);
+    p.reduce();
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = p;
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        if (threadIdx.x < 8)
+            p = part[threadIdx.x];
+        else
+            p = {-INFINITY, -INFINITY, 0x7fffffff};
+        p.reduce();
+        if (threadIdx.x == 0) {
+            ws->val[blockIdx.x] = p.best;
+            ws->runner[blockIdx.x] = p.second;
+            ws->idx[blockIdx.x] = p.idx;
+            __threadfence();
+            last = atomicInc(&ws->done, gridDim.x - 1) == gridDim.x - 1;
+        }
+    }
+    __syncthreads();
+    if (!last || threadIdx.x >= 32) return;
+    __threadfence();
+    p = {-INFINITY, -INFINITY, 0x7fffffff};
+    for (int j = threadIdx.x; j < gridDim.x; j += 32)
+        p.merge(*(volatile float*)&ws->val[j], *(volatile int*)&ws->idx[j], *(volatile float*)&ws->runner[j]);
+    p.reduce();
+    if (threadIdx.x == 0) {
+        *out = p.idx == 0x7fffffff ? 0 : p.idx;
+        *gap = p.best - p.second;
+    }
+}
+} // namespace
 
+void proposal_max(const float* x, int n, int32_t* out, float* gap, void* ws, void* stream) {
+    k_proposal_max<<<kArgmaxBlocks, 256, 0, (cudaStream_t)stream>>>(x, n, out, gap, (ArgmaxWs*)ws);
+}
 size_t argmax_workspace_bytes() { return sizeof(ArgmaxWs); }
 
 void argmax_index(const float* x, int n, int32_t* out, void* ws, void* stream) {

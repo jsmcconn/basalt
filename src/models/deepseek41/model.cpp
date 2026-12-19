@@ -111,6 +111,7 @@ bool dspark_weight_bytes(const Pack& pack, int draft_experts, const std::string&
 }
 
 DsModel::~DsModel() {
+    head_split_.reset();   // before the matrix it reads
     if (vhead_proxy_ || vhead_ws_) {
         core::OnDevice here(card_device(head_card()));
         if (vhead_proxy_) cudaFree(vhead_proxy_);
@@ -177,6 +178,33 @@ bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
         }
     }
     return true;
+}
+
+int DsModel::head_split_device() const {
+    if (gpus_.mode != program::GpuMode::Peer || gpus_.cards.size() != 2) return -1;
+    const TensorRef* h = pack_.find("output.weight");
+    if (!h || !HeadSplit::supported(h->type, pack_.geo.n_embd, pack_.geo.n_vocab)) return -1;
+    const int peer = gpus_.cards[1].device;
+    return HeadSplit::like_cards(gpus_.cards[0].device, peer) ? peer : -1;
+}
+
+void DsModel::plan_head_split(core::LoadPlan& reads) {
+    const int peer = head_split_device();
+    if (peer < 0) return;
+    const DevTensor* h = tensor("output.weight");
+    head_split_ = HeadSplit::create(h->ptr, pack_.geo.n_embd, pack_.geo.n_vocab, h->device, peer);
+    if (!head_split_) {
+        basalt::log::warn("basalt deepseek41", "the output head stays whole on GPU %d: no room for its share on GPU %d", h->device, peer);
+        return;
+    }
+    core::LoadItem it;   // copied from the main card once the pass has placed the matrix there
+    it.from = head_split_->peer_src();
+    it.from_device = h->device;
+    it.bytes = head_split_->peer_weight_bytes();
+    it.dev = head_split_->peer_dst();
+    it.device = peer;
+    it.count = 0;
+    reads.add(it);
 }
 
 int64_t DsModel::ctxp_default() { return ctxp::kLegacyContext; }
@@ -292,7 +320,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     if (max_layer_blob > 0)
         s.fetch_scratch = (int) std::clamp<uint64_t>((80ull << 20) / max_layer_blob, 6ull, 12ull);
     s.ring_pieces = prefillp::kRingPieces;
-    s.share_max_tokens = prefillp::kMaxChunk;
+    s.share_max_tokens = prompt_dims().max_chunk();
     // EXL3/STQ packs skip MMQ PeerShare and instead run parallel STQ peer prefill when a peer card has headroom.
     bool has_stq_layer = false;
     uint64_t max_stq_blob = 0;
@@ -314,6 +342,8 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
         max_stq_blob = std::max(max_stq_blob, tl.blob_bytes);
         for (uint64_t b : tl.expert_bytes) max_stq_blob = std::max(max_stq_blob, b);
     }
+    // Keep frequently routed STQ experts on both cards. Exchanges require equal storage widths.
+    if (has_stq_layer) s.peer_rotation = {64, 3, 18};
     if (has_stq_layer && s.share_max_tokens > 0) {
         StqPeerPrefill::Dims sp;
         sp.n_embd = g.n_embd;
@@ -372,6 +402,7 @@ prefillp::Dims DsModel::prompt_dims() const {
     }
     if (has_stq) {
         // double-buffered FP16 gate/up [2*n_ff, n_embd] + down [n_embd, n_ff] + 32 MiB cuBLAS room
+        d.stq_peer = gpus_.mode == program::GpuMode::Peer && gpus_.cards.size() == 2;
         d.stq_dq_bytes = 2ull * (3ull * (uint64_t) g.n_embd * (uint64_t) g.n_ff_exp * 2ull) + (32ull << 20);
     }
     d.attn_fixed_bytes = attn_batch_fixed_bytes(cache_format_);
@@ -769,6 +800,7 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     req_ = nullptr;   // the request is the caller's: only the hooks above read it, through this pointer
     if (!split_ok) return {model::Status::Error, "deepseek41: " + err};
     if (!load(reads, req.ple_io == "ram", err)) return {model::Status::Error, "deepseek41: " + err};
+    plan_head_split(reads);   // before the context and the tier are sized, from what it leaves both cards
     if (!resolve_context(req.max_context, err)) return {model::Status::Error, err};
     // the first session (the drafter takes its memory with it), then the KV pool and the expert tier, sized from what it
     // leaves, opened by the first session; what those share queues its reads in the start's plan. The slots beside it are
@@ -843,6 +875,17 @@ model::Result DsModel::attach(const model::LoadRequest&, std::vector<std::unique
         if (!shared_tier_[c].tier) continue;
         core::OnDevice here(card_device((int) c));
         if (!shared_tier_[c].tier->attach(err)) return {model::Status::Error, err};
+    }
+    if (head_split_) {   // its rows have landed, and no window has run: the drafter's first head graph finds it set
+        if (head_split_->warm()) {
+            dev_.at("output.weight").split = head_split_.get();
+            basalt::log::info("basalt deepseek41", "the output head is split by vocabulary: GPU %d %d rows, GPU %d %d rows", device_,
+                              pack_.geo.n_vocab - head_split_->peer_rows(), gpus_.cards[1].device, head_split_->peer_rows());
+        } else {
+            head_split_.reset();
+            basalt::log::warn("basalt deepseek41", "the output head stays whole on GPU %d: its share did not run on GPU %d", device_,
+                              gpus_.cards[1].device);
+        }
     }
     // Allocate and pack the optional 2-bit Q6_K verify-head proxy strictly after expert-tier attachment so zero
     // expert slots are ever displaced and tight or partially GPU-resident cards pay 0 bytes.

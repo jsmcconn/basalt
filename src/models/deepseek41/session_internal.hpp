@@ -129,6 +129,8 @@ public:
     }
 
     int max_window() const override { return std::clamp(m_.tiers().spec, 1, kMaxWindow); }
+    int greedy_lookahead() const override { return kDsparkBlock; }
+    int greedy_draft_width(int32_t anchor, int64_t pos, const int32_t* ids, const float* conf, int n) const override;
     bool copy_drafts() const override { return max_window() > 1; }
     // session_decode.cpp
     model::Result draft_begin(int32_t anchor, int64_t pos, int n) override;
@@ -204,10 +206,10 @@ public:
     std::vector<CardKv> kv_unmapped_by_card() const override;
     // A slot's prompt reads in chunks of the canonical grid. The prompt path shares the expert tier, the CPU pool and the
     // second cards' shares with the windows, so every chunk reads on the serving thread and the windows run between chunks.
-    // While no other slot is decoding, keep the wider kHomeChunk grid (8192) so solo reads on slots >= 1 do not stream
-    // RAM experts twice as often while still honouring BYIELD boundaries.
+    // A solo STQ peer read can amortize each pass over the RAM experts across a larger prompt chunk.
+    // The memory planner can halve it. Return to the usual grid whenever another slot is decoding.
     int prefill_window_rows() const override { return prefillp::kGridChunk; }
-    int prefill_alone_rows() const override { return prefillp::kHomeChunk; }
+    int prefill_alone_rows() const override { return m_.prompt_dims().solo_rows(); }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
 
     // ---- batch windows (docs/architecture/batching.md): several sessions' windows in one pass through the weights, on this
@@ -315,6 +317,7 @@ private:
     }
 
     int graph_row(int T) const { return T - 1; }
+    cudaGraphExec_t& head_graph(int il, int T, bool with_prev_tail);
     bool run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T = 1);
     bool run_tail(int il, int64_t pos, int T = 1) {
         return run_graph(tail_g_[(size_t) graph_row(T) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });

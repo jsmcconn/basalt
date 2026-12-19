@@ -205,9 +205,13 @@ bool Session::enqueue_tail(int il, int64_t pos, void* st, int T) {
     return true;
 }
 
-bool Session::run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T) {
+cudaGraphExec_t& Session::head_graph(int il, int T, bool with_prev_tail) {
     const size_t lossy = lossy_ ? (size_t) g_.n_layers * 2 * kMaxWindow : 0;
-    return run_graph(head_g_[lossy + (((size_t) graph_row(T) * g_.n_layers) + il) * 2 + (with_prev_tail ? 1 : 0)],
+    return head_g_[lossy + (((size_t) graph_row(T) * g_.n_layers) + il) * 2 + (with_prev_tail ? 1 : 0)];
+}
+
+bool Session::run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T) {
+    return run_graph(head_graph(il, T, with_prev_tail),
                      [&]() { return enqueue_head(il, pos, token, stream_, with_prev_tail, T); });
 }
 
@@ -243,6 +247,7 @@ bool Session::step(const int32_t* tokens, int T, int64_t pos, bool want_out, int
             (void) cudaStreamSynchronize(mix_st_);
             (void) cudaStreamSynchronize(eng_st_);
             (void) cudaStreamSynchronize(row_st_);
+            if (auto& tier = m_.shared_tier(c).tier) tier->recover_fetch();
         }
         drop_row0();
         err = err_.empty() ? "deepseek41: step failed" : err_;
@@ -333,6 +338,7 @@ bool Session::step_impl(const int32_t* tokens, int T, int64_t pos, bool want_out
 
     const int32_t token = tokens[0];
     bool tail_pending = false;
+    bool submitted = false;
     std::string err;
 
     // A layer's rows are dequantized into mapped memory that its projection reads, so no copy waits behind the
@@ -393,7 +399,8 @@ bool Session::step_impl(const int32_t* tokens, int T, int64_t pos, bool want_out
             if (!ops_->routed_experts_staged(il, normed_, ids_, rw_, moe_out_, st, err_)) return false;
             if (!enqueue_tail(il, pos, st)) return false;
         } else {
-            if (!run_head(il, pos, token, tail_pending, T)) return false;
+            if (!submitted && !run_head(il, pos, token, tail_pending, T)) return false;
+            submitted = false;
             if (!en.layers.empty() && il == en.layers[efirst_]) engram_ask(false);
             if (il == 0 || (split_ && il == xcut_)) ops_->begin_token(pos, T);
             tail_pending = true;
@@ -461,10 +468,35 @@ bool Session::step_impl(const int32_t* tokens, int T, int64_t pos, bool want_out
                 }
                 return true;
             };
-            if (deferred_eng < en.layers.size()) ops_->set_routed_overlap(run_deferred, &def_eng);
+            // Submit an already-warm successor behind this layer's sum. The join
+            // word protects the mapped expert inputs until CPU and peer release
+            // them. Never capture a graph behind a wait owned by this thread.
+            struct NextHead {
+                cudaGraphExec_t graph;
+                cudaStream_t stream;
+                cudaError_t result;
+                bool* submitted;
+            } next_head{nullptr, stream_, cudaSuccess, &submitted};
+            const int successor = il + 1;
+            if (deferred_eng < en.layers.size()) {
+                ops_->set_routed_overlap(run_deferred, &def_eng);
+            } else if (T > 1 && !split_ && !lossy_ && successor < g_.n_layers &&
+                       (!drafter_ || (successor != feat_first_on_[0] && successor != feat_last_)) &&
+                       std::find(en.layers.begin(), en.layers.end(), successor) == en.layers.end()) {
+                next_head.graph = head_graph(successor, T, true);
+                if (next_head.graph) {
+                    ops_->set_routed_overlap([](void* ctx) {
+                        auto& h = *static_cast<NextHead*>(ctx);
+                        h.result = core::window_sync::timed_graph_launch(h.graph, h.stream);
+                        *h.submitted = h.result == cudaSuccess;
+                        return *h.submitted;
+                    }, &next_head);
+                }
+            }
             const bool routed_ok = T == 1 ? ops_->routed_and_shared_staged(il, normed_, ids_, rw_, ffn_sum_, sh_out_, st, err_)
                                           : ops_->routed_shared_window(il, T, rw_, ffn_sum_, sh_out_, st, err_);
             ops_->set_routed_overlap(nullptr, nullptr);
+            if (next_head.result != cudaSuccess) return fail(cudaGetErrorString(next_head.result));
             if (!routed_ok) return def_eng.failed ? fail(err) : false;
             if (deferred_eng < en.layers.size() && !def_eng.ran && !run_deferred(&def_eng)) return fail(err);
         }

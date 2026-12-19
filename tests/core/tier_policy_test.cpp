@@ -1,4 +1,5 @@
 // tests/core/tier_policy_test.cpp - the tier admission and placement rules on synthetic id streams.
+#include "basalt/core/route_history.hpp"
 #include "basalt/core/tier_policy.hpp"
 
 #include <algorithm>
@@ -19,6 +20,26 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
+    {
+        RouteHistory a, b;
+        a.init(3);
+        b.init(3);
+        for (int i = 0; i < 25; ++i) {
+            a.observe(i % 3);
+            a.observe(i % 3);
+            a.advance();
+            if (i < 10) CHECK(a.protection(1) == 0);
+        }
+        CHECK(a.protection(1) == .4f && a.admission(2) == .4f);
+        CHECK(a.protection(2) == 0 && a.admission(1) == 0);
+        CHECK(b.protection(1) == 0 && b.admission(2) == 0);
+        for (int i = 25; i <= 4096; ++i) {
+            a.observe(i % 3);
+            a.advance();
+        }
+        CHECK(a.protection(1) == 0 && a.admission(2) == 0);
+    }
+
     // admission window: only a repeat inside the window counts, the first miss never does
     CHECK(!repeat_miss(0, 100, kPromoteWindow));
     CHECK(repeat_miss(10 + 1, 10 + kPromoteWindow, kPromoteWindow));
@@ -220,6 +241,20 @@ int main() {
         CHECK(place_of_rank(h, 59, 58) == Place::Ram && place_of_rank(h, 59, 59) == Place::Peer && place_of_rank(h, 59, 105) == Place::Ram);
         h = plan_homes(384, 34, 46, 320, -1);
         CHECK(place_of_rank(h, 59, 33) == Place::Main && place_of_rank(h, 59, 34) == Place::Peer && place_of_rank(h, 59, 80) == Place::Ram);
+    }
+
+    // The compact estimate counted a main home which the actual placement does not use.
+    {
+        constexpr uint64_t stride = 40ull * 11103744;
+        const Homes h = plan_homes(384, 1, 57, 326, 384);
+        CHECK(h.main == 0 && h.file == 1);
+        const Homes fits = fit_rotating_peer(h, 328 * stride, stride);
+        CHECK(fits.main == 0 && fits.peer == 57 && fits.ram == 327 && fits.file == 0);
+        CHECK(fit_rotating_peer(h, 328 * stride - 1, stride).file == 1);
+        CHECK(fit_rotating_peer(h, 328 * stride, 0).file == 1);
+        CHECK(fit_rotating_peer({1, 57, 325, 1}, 384 * stride, stride).file == 1);
+        CHECK(fit_rotating_peer({0, 0, 383, 1}, 385 * stride, stride).file == 1);
+        CHECK(fit_rotating_peer({0, 57, 327, 0}, 328 * stride, stride).ram == 327);
     }
 
     // the machine's capacity decides homes against copies-only: the same live free RAM, different results

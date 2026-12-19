@@ -85,15 +85,18 @@ void DsparkDrafter::Impl::run_body() {
 }
 
 // The main model's output matrix and the Markov chain over the first `n` rows (row i is biased by the token before
-// it), their tokens and confidences (and proposal distributions when drawing stochastically) to the host.
+// it), their tokens and confidences (and proposal distributions when drawing stochastically) to the host. With a split
+// head the logits are there already (draft_begin).
 void DsparkDrafter::Impl::run_head(int n, bool draw_stochastic) {
     const size_t V = (size_t) main.geo().n_vocab;
-    kernels::native_quantize_q8_1(normed, xq, kN, n, st);
-    const void* vp = head_on_main ? main.vhead_proxy() : owned_vproxy;
-    if (vp && vhead_ws && kernels::q6k_vhead_supported(kN, (int) V, n)) {
-        kernels::q6k_vhead(vp, head.p, xq, logits, kN, (int) V, n, vhead_ws, st);
-    } else {
-        kernels::native_mmvq(head.type, head.p, xq, logits, kN, (int) V, n, st);
+    if (!split_head()) {
+        kernels::native_quantize_q8_1(normed, xq, kN, n, st);
+        const void* vp = head_on_main ? main.vhead_proxy() : owned_vproxy;
+        if (vp && vhead_ws && kernels::q6k_vhead_supported(kN, (int) V, n)) {
+            kernels::q6k_vhead(vp, head.p, xq, logits, kN, (int) V, n, vhead_ws, st);
+        } else {
+            kernels::native_mmvq(head.type, head.p, xq, logits, kN, (int) V, n, st);
+        }
     }
     const int32_t* tok0 = dtok;   // [0] = anchor, [i + 1] = the token of row i
     for (int i = 0; i < n; ++i) {
@@ -105,13 +108,16 @@ void DsparkDrafter::Impl::run_head(int n, bool draw_stochastic) {
         if (draw_stochastic) {
             dspark_sample_row(col, (int) V, d_draw_meta, i, dtok + i + 1, d_q_ids + (size_t) i * kDsparkQMax,
                               d_q_p + (size_t) i * kDsparkQMax, sample_ws, st);
+        } else if (n == kT) {
+            proposal_max(col, (int) V, dtok + i + 1, dconf + kT + i, am_ws, st);
         } else {
             argmax_index(col, (int) V, dtok + i + 1, am_ws, st);
         }
     }
     if (n > 0) after(br_st, st, ev_br[1]);
     cudaMemcpyAsync(h_out, dtok + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, st);
-    cudaMemcpyAsync(h_conf, dconf, (size_t) n * 4, cudaMemcpyDeviceToHost, st);
+    const int results = !draw_stochastic && n == kT ? 2 * kT : n;
+    cudaMemcpyAsync(h_conf, dconf, results * sizeof(float), cudaMemcpyDeviceToHost, st);
     if (draw_stochastic) {
         cudaMemcpyAsync(h_q_ids, d_q_ids, (size_t) n * kDsparkQMax * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
         cudaMemcpyAsync(h_q_p, d_q_p, (size_t) n * kDsparkQMax * sizeof(float), cudaMemcpyDeviceToHost, st);

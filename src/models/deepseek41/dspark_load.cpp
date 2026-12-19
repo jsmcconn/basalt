@@ -268,6 +268,7 @@ bool DsparkDrafter::Impl::read(const core::FileRange& section, const std::string
     }
     const int head_dev = main.card_device(main.head_card());
     head.type = h->type;
+    main_head = h;
     if (device == head_dev) {
         head.p = h->ptr;
         head_on_main = true;
@@ -316,7 +317,7 @@ bool DsparkDrafter::Impl::read(const core::FileRange& section, const std::string
               buf(sh_g, (size_t) cap_rows * kFF) && buf(sh_u, (size_t) cap_rows * kFF) &&
               buf(sh_h, (size_t) cap_rows * kFF) && buf(moe_d, (size_t) cap_rows * kUsed * kN) &&
               buf(logits, (size_t) cap_rows * V) && buf(col, (size_t) batch_cap * V) &&
-              buf(w1p, (size_t) cap_rows * kMarkovR) && buf(dconf, (size_t) cap_rows) && buf(hcout, Tn) &&
+              buf(w1p, (size_t) cap_rows * kMarkovR) && buf(dconf, (size_t) cap_rows + kT) && buf(hcout, Tn) &&
               buf(feat, kInjectRows * ff) && buf(mainx, kInjectRows * (size_t) kN) &&
               buf(mainxn, kInjectRows * (size_t) kN);
     const size_t xq_bytes = std::max<size_t>({kernels::native_q8_1_bytes((int) ff, kInjectRows),
@@ -364,7 +365,7 @@ bool DsparkDrafter::Impl::read(const core::FileRange& section, const std::string
         cudaHostGetDevicePointer((void**) &h_emb_dev, h_emb, 0) != cudaSuccess ||
         cudaHostGetDevicePointer((void**) &h_meta_dev, h_meta, 0) != cudaSuccess ||
         cudaHostAlloc((void**) &h_out, 8 * 4, cudaHostAllocPortable) != cudaSuccess ||
-        cudaHostAlloc((void**) &h_conf, 8 * 4, cudaHostAllocPortable) != cudaSuccess ||
+        cudaHostAlloc((void**) &h_conf, 2 * kT * sizeof(float), cudaHostAllocPortable) != cudaSuccess ||
         cudaHostAlloc((void**) &h_draw_meta, sizeof(DsparkDrawMeta), cudaHostAllocPortable) != cudaSuccess ||
         cudaHostAlloc((void**) &h_q_ids, (size_t) kT * kDsparkQMax * sizeof(int32_t), cudaHostAllocPortable) != cudaSuccess ||
         cudaHostAlloc((void**) &h_q_p, (size_t) kT * kDsparkQMax * sizeof(float), cudaHostAllocPortable) != cudaSuccess) {

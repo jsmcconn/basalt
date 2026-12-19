@@ -59,6 +59,8 @@ void argmax_rows(const float* x, int n_rows, int n, int32_t* out, void* ws, void
 
 /// *out = index of the first largest of x[0..n); `ws` is device scratch of argmax_workspace_bytes().
 void argmax_index(const float* x, int n, int32_t* out, void* ws, void* stream);
+/// Same winner and workspace as argmax_index, also returning the gap to the second largest logit.
+void proposal_max(const float* x, int n, int32_t* out, float* gap, void* ws, void* stream);
 size_t argmax_workspace_bytes();
 
 /// out[i] = sum_k w[k] * rows[k][i] for k < n_rows.

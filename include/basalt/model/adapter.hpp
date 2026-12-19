@@ -343,6 +343,10 @@ public:
     /// drafts `chance[0..n)` (one plus the drafts it keeps); the draft policy then only weighs a lookup proposal against
     /// them. 0: the policy picks the length from the drafts' stated chances.
     virtual int own_window(const float* chance, int n) const { (void) chance; (void) n; return 0; }
+
+    /// Optional full-block lookahead and verification width for a lone greedy stream. Zero keeps the shared policy.
+    virtual int greedy_lookahead() const { return 0; }
+    virtual int greedy_draft_width(int32_t, int64_t, const int32_t*, const float*, int) const { return 0; }
     /// Whether the engine may fill a window with host-supplied drafts (prompt-lookup via CommonOptions::suffix_draft,
     /// or grammar-forced continuations via Guard::refine_drafts) in place of or after the drafter's: any window's rows
     /// are verified the same way, so only speed changes. Sessions returning false receive grammar draft pruning only

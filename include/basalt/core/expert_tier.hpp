@@ -26,6 +26,7 @@
 #include "basalt/prefill/peer_share.hpp"
 #include "basalt/platform/mapped_file.hpp"
 #include "basalt/core/file_reads.hpp"
+#include "basalt/core/route_history.hpp"
 #include "basalt/core/tier_policy.hpp"
 
 #include <cuda_runtime.h>
@@ -117,6 +118,13 @@ struct ExpertTierSpec {
     /// counts, hits too, and the counts halve every N tokens), the one used longest ago among equals: an expert that recurs
     /// over hundreds of tokens keeps its slot through a run of experts that come once.
     int victim_half_life = 0;
+    /// Optional admission policy for equal-width exchanges in RAM-backed peer layers. A recently used peer expert stays
+    /// resident, and a repeat miss must exceed its victim by at least min_lead lookups to take its place.
+    struct PeerRotation {
+        int half_life = 0;   ///< verified rows between halvings of the shared lookup scores (0 disables rotation)
+        int min_lead = 0;
+        int protect_windows = 0;
+    } peer_rotation;
     /// The main card's copies per layer in these proportions (one weight per layer; core::policy::layer_slots spreads the
     /// same total), for a model whose layers miss at different rates. Empty: every layer the same, the way the first model
     /// ran them. Main card homes are always the same in every layer.
@@ -310,7 +318,7 @@ public:
     /// share and the bus copies of a layer's misses. A copy queued after them on another stream (a layer's bus fetch)
     /// waits for one piece at most. With `layer` >= 0 (called before the layer's lookup) that layer's queued copies first
     /// go out whole and land.
-    void mark_gap(cudaStream_t main);
+    void mark_gap(cudaStream_t main, bool pending = false);
     void pump(int layer, int pieces);
     /// `layer`'s queued copies (promotions, second card moves) go out whole once `ev` (an event of any card) is reached:
     /// a model whose windows read the places from tables of their own, which keep the experts where they were until
@@ -325,7 +333,9 @@ public:
     int fetch(int layer, Lookup& lk, const Use* use = nullptr);
     /// fetch over a window of up to kMaxRows rows: expert i has the rows [start[i], start[i + 1]) of the window's entries.
     int fetch_rows(int layer, Lookup& lk, const int* start);
-    void await_fetch(cudaStream_t main);
+    bool await_fetch(cudaStream_t main);
+    bool fetch_failed() const { return fetch_error_; }
+    void recover_fetch();
     /// Marks the point on `main` after which the last fetch()'s non-evicting scratch slots may be overwritten by a
     /// subsequent layer's fetch(). No-op when fetch_scratch is 0 or the last fetch used no scratch slot.
     void release_fetch(cudaStream_t main);
@@ -630,6 +640,8 @@ private:
     /// Multi-miss layers that sent every miss over the bus, counted to re-probe the split every 32nd one.
     std::atomic<uint32_t> bus_probe_tick_{0};
     std::atomic<bool> fetch_active_{false}; ///< the last fetch started bus copies; finish_cpu observes their events once
+    bool fetch_error_ = false;   ///< do not consume a failed transfer or event
+    bool fetch_poisoned_ = false;   ///< an incomplete drain invalidates further windows
     bool fetch_main_ = false;               ///< the last active fetch recorded fetch_ev_ on the main card
     core::PeerExperts* fetch_peer_ = nullptr; ///< the last active fetch started copies on this peer card (or null)
     cudaStream_t copy_stream_ = nullptr;    ///< promotions, off the token path
@@ -673,6 +685,36 @@ private:
     std::vector<std::unique_ptr<core::PeerExperts>> peers_;   ///< [card] the second cards, each holding blocks_'s layers
     std::vector<std::unique_ptr<prefill::PeerShare>> shares_; ///< [card] the prompt share on the same card
     std::vector<uint64_t> peer_init_room_;                    ///< [card] free peer VRAM before open_slots
+    struct PeerExchange {
+        struct Spare { uint64_t bytes, offset; };
+        std::vector<Spare> spares;   ///< one compact RAM place per peer width
+        bool pending = false;        ///< at most one exchange in flight per layer
+    };
+    std::vector<PeerExchange> exchanges_;
+    bool rotate_peer_ = false;
+    // A pinned copy remains authoritative. Any matching-size slot can serve a
+    // hot expert until the next prefill needs the main arena back.
+    struct CopyVictim {
+        int32_t slot, index;
+        float score;
+        bool operator<(const CopyVictim& b) const { return score > b.score; }
+    };
+    struct CopyClass {
+        uint64_t bytes;
+        std::vector<CopyVictim> main, peer;
+    };
+    struct Reuse {
+        float prior, recent, medium, slow, score;
+    };
+    policy::RouteHistory history_;
+    float admission_score(int key) const { return reuse_[key].score + history_.admission(key); }
+    std::vector<Reuse> reuse_;
+    std::vector<CopyClass> classes_;
+    std::vector<int32_t> guests_, peer_copies_;
+    void release_guests();
+    void pool_victims();
+    void observe(int layer, const Lookup& lk);
+    int direct_slot(int layer, int expert, bool peer);
     bool peer_compact_ = false;                               ///< true when peer slots use exact v8 per-expert sizes
     uint64_t peer_prefill_keep(uint64_t room) const {
         if (s_.peer_prefill_reserve_bytes == 0) return 0;

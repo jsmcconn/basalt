@@ -117,6 +117,16 @@ modes it runs.
   refused. The peer computes its experts in every decode window and its share of each prompt chunk. An sm_89 peer is taken in a
   `-DPEER_ADA=ON` build, and an sm_86 or sm_80 peer in a `-DPEER_AMPERE=ON` build ([older peer card](../configuration/gpus.md#an-older-peer-card)). Best for strongly asymmetric pairs (such as a large main card with a smaller/slower peer) or
   three to five cards.
+- **BF16 output projection.** In peer mode two cards with matching compute capability, SM count and peer access can
+  share the output projection. The peer computes 7/16 of the vocabulary for up to eight rows and the single-request
+  drafter. The main card keeps the complete matrix for fallback. At 129280 by 5120, peer weights cost about 0.54 GiB.
+  The same packed activations and per-row dot products preserve the output bits for identical inputs.
+- **Mixed STQ placement.** With one expert peer, a complete in-memory tier, a ranking and sufficient pinned RAM,
+  matching slots across layers can retain directly fetched experts. The tier reserves RAM backing for replaceable
+  peer slots within the resident budget. It retires borrowed mappings before resizing the main arena for prompts or KV.
+  Placement can change CPU versus GPU rounding. Routing, precision and target verification are unchanged.
+- **Window scheduling.** Eligible warm multi-row windows can enqueue the next captured layer before the CPU join.
+  The existing dependency on the completed expert sum still gates execution.
 - **Split:** a two-card layer split: the first card runs embeddings, vision, and layers `0..cut-1`, the second runs layers `cut..39`
   with the output head and sampling; each card runs its own expert tier over one shared CPU expert pool, and the DSpark drafter is
   placed dynamically on whichever card balances memory better (streaming target features asynchronously across the cut). The cut is
@@ -165,9 +175,15 @@ On when the pack has the DSpark drafter. One block pass drafts up to 5 tokens an
 unseeded stochastic sampling (`temperature > 0`, `top_k <= 64`), the drafter draws drafts stochastically from its own proposal
 distribution and verifies them with lossless rejection sampling against the target logits, raising acceptance on sampled prose
 and conversation without changing the output distribution; seeded and greedy runs use deterministic argmax drafting. Each
-window takes the drafts that pay: of the windows of 1 to 6 rows, the one with the most expected tokens per millisecond, from those
-chances (calibrated by how often drafts of that chance were accepted) and the round times this machine measured for each window
-size (`include/basalt/spec/draft_policy.hpp`). The block drafts at most one token more than the last window used, and at least 2.
+lone greedy server slot requests a full block when it fits. Once a block is available, the slot estimates the chance
+that the verifier will accept each successive prefix from the confidence values, repeated tokens and the gaps between
+the two highest logits. It keeps prefixes above 65% joint probability. Every proposed token still goes through the
+verifier. A chosen prompt lookup, a partial block or a batch of slots follows the shared
+[window policy](../../include/basalt/spec/draft_policy.hpp).
+
+When the expert cache pools slots across layers, its planner tracks sets of routed experts over up to 4096 windows.
+It looks at the successors of the eight closest earlier sets, protecting likely next-window hits and favoring
+admissions that may serve the following window. These estimates change placement only.
 `--spec N` caps the window (default 6: the last accepted token plus the whole block; at most 8). `--spec 0` turns it off. Each
 drafter stage keeps its 32 most routed experts (`--draft-experts`, default 32; 64, 96, 128 or 0 for all), ranked by
 `data/profiles/deepseek41-dspark-3x128.prof`, the same file for a pack with fewer routed experts of its own. The start line:

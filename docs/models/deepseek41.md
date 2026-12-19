@@ -165,9 +165,15 @@ On when the pack has the DSpark drafter. One block pass drafts up to 5 tokens an
 unseeded stochastic sampling (`temperature > 0`, `top_k <= 64`), the drafter draws drafts stochastically from its own proposal
 distribution and verifies them with lossless rejection sampling against the target logits, raising acceptance on sampled prose
 and conversation without changing the output distribution; seeded and greedy runs use deterministic argmax drafting. Each
-window takes the drafts that pay: of the windows of 1 to 6 rows, the one with the most expected tokens per millisecond, from those
-chances (calibrated by how often drafts of that chance were accepted) and the round times this machine measured for each window
-size (`include/basalt/spec/draft_policy.hpp`). The block drafts at most one token more than the last window used, and at least 2.
+lone greedy server slot requests a full block when it fits. Once a block is available, the slot estimates the chance
+that the verifier will accept each successive prefix from the confidence values, repeated tokens and the gaps between
+the two highest logits. It keeps prefixes above 65% joint probability. Every proposed token still goes through the
+verifier. A chosen prompt lookup, a partial block or a batch of slots follows the shared
+[window policy](../../include/basalt/spec/draft_policy.hpp).
+
+When the expert cache pools slots across layers, its planner tracks sets of routed experts over up to 4096 windows.
+It looks at the successors of the eight closest earlier sets, protecting likely next-window hits and favoring
+admissions that may serve the following window. These estimates change placement only.
 `--spec N` caps the window (default 6: the last accepted token plus the whole block; at most 8). `--spec 0` turns it off. Each
 drafter stage keeps its 32 most routed experts (`--draft-experts`, default 32; 64, 96, 128 or 0 for all), ranked by
 `data/profiles/deepseek41-dspark-3x128.prof`, the same file for a pack with fewer routed experts of its own. The start line:

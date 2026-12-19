@@ -26,6 +26,7 @@
 #include "basalt/prefill/peer_share.hpp"
 #include "basalt/platform/mapped_file.hpp"
 #include "basalt/core/file_reads.hpp"
+#include "basalt/core/route_history.hpp"
 #include "basalt/core/tier_policy.hpp"
 
 #include <cuda_runtime.h>
@@ -698,6 +699,8 @@ private:
     struct Reuse {
         float prior, recent, medium, slow, score;
     };
+    policy::RouteHistory history_;
+    float admission_score(int key) const { return reuse_[key].score + history_.admission(key); }
     std::vector<Reuse> reuse_;
     std::vector<CopyClass> classes_;
     std::vector<int32_t> guests_, peer_copies_;

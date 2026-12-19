@@ -129,6 +129,8 @@ public:
     }
 
     int max_window() const override { return std::clamp(m_.tiers().spec, 1, kMaxWindow); }
+    int greedy_lookahead() const override { return kDsparkBlock; }
+    int greedy_draft_width(int32_t anchor, int64_t pos, const int32_t* ids, const float* conf, int n) const override;
     bool copy_drafts() const override { return max_window() > 1; }
     // session_decode.cpp
     model::Result draft_begin(int32_t anchor, int64_t pos, int n) override;

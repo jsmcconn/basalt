@@ -1,4 +1,5 @@
 // tests/core/tier_policy_test.cpp - the tier admission and placement rules on synthetic id streams.
+#include "basalt/core/route_history.hpp"
 #include "basalt/core/tier_policy.hpp"
 
 #include <algorithm>
@@ -19,6 +20,26 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
+    {
+        RouteHistory a, b;
+        a.init(3);
+        b.init(3);
+        for (int i = 0; i < 25; ++i) {
+            a.observe(i % 3);
+            a.observe(i % 3);
+            a.advance();
+            if (i < 10) CHECK(a.protection(1) == 0);
+        }
+        CHECK(a.protection(1) == .4f && a.admission(2) == .4f);
+        CHECK(a.protection(2) == 0 && a.admission(1) == 0);
+        CHECK(b.protection(1) == 0 && b.admission(2) == 0);
+        for (int i = 25; i <= 4096; ++i) {
+            a.observe(i % 3);
+            a.advance();
+        }
+        CHECK(a.protection(1) == 0 && a.admission(2) == 0);
+    }
+
     // admission window: only a repeat inside the window counts, the first miss never does
     CHECK(!repeat_miss(0, 100, kPromoteWindow));
     CHECK(repeat_miss(10 + 1, 10 + kPromoteWindow, kPromoteWindow));

@@ -491,6 +491,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
             for (const auto span : spans) padded += core::ram_padded(span);
             if (padded + spares <= limit) {
                 reuse_.resize((size_t) n_layers_ * n_expert_);
+                history_.init(reuse_.size());
                 for (int l = 0; l < n_layers_; ++l) {
                     auto* rank = rank_.data() + (size_t) l * n_expert_;
                     for (int i = 0; i < n_expert_; ++i) {

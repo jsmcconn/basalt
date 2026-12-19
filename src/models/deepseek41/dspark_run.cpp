@@ -108,13 +108,16 @@ void DsparkDrafter::Impl::run_head(int n, bool draw_stochastic) {
         if (draw_stochastic) {
             dspark_sample_row(col, (int) V, d_draw_meta, i, dtok + i + 1, d_q_ids + (size_t) i * kDsparkQMax,
                               d_q_p + (size_t) i * kDsparkQMax, sample_ws, st);
+        } else if (n == kT) {
+            proposal_max(col, (int) V, dtok + i + 1, dconf + kT + i, am_ws, st);
         } else {
             argmax_index(col, (int) V, dtok + i + 1, am_ws, st);
         }
     }
     if (n > 0) after(br_st, st, ev_br[1]);
     cudaMemcpyAsync(h_out, dtok + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, st);
-    cudaMemcpyAsync(h_conf, dconf, (size_t) n * 4, cudaMemcpyDeviceToHost, st);
+    const int results = !draw_stochastic && n == kT ? 2 * kT : n;
+    cudaMemcpyAsync(h_conf, dconf, results * sizeof(float), cudaMemcpyDeviceToHost, st);
     if (draw_stochastic) {
         cudaMemcpyAsync(h_q_ids, d_q_ids, (size_t) n * kDsparkQMax * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
         cudaMemcpyAsync(h_q_p, d_q_p, (size_t) n * kDsparkQMax * sizeof(float), cudaMemcpyDeviceToHost, st);

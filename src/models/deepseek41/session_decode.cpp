@@ -1,7 +1,46 @@
 // src/models/deepseek41/session_decode.cpp - Session drafting and decode windows, row resampling, logprobs, device bias and mask, and the draw prepare.
 #include "models/deepseek41/session_internal.hpp"
 
+#include <cmath>
+
 namespace basalt::models::deepseek41 {
+
+// Estimate conditional acceptance at each depth from the full confidence vector, prefix statistics,
+// repetition and logit margin. Stop paying for rows when joint survival falls below the measured cutoff.
+// The verifier still checks every retained proposal and produces the continuation.
+int Session::greedy_draft_width(int32_t anchor, int64_t pos, const int32_t* ids, const float* conf, int n) const {
+    const auto& d = last_drawn_;
+    if (n < kDsparkBlock || !d.has_margin || d.pos != pos || d.anchor != anchor) return 0;
+    static_assert(kDsparkBlock == 5);
+    constexpr double c[] = {
+        -2.5090966167913917, 0.04033872993647392, -0.9574803336714914, -0.05073948131547541,
+        -0.000608478913011934, -0.015734666116871986, 0.025559942321525378, -0.04925796813563704,
+        -0.016224359322656604, 0.2753161931629705, 2.917927373097031, 0.576655125153448,
+        -0.015714703259488448, 0.010953754037294013,
+    };
+    double logits[kDsparkBlock], base = c[0];
+    for (int j = 0; j < kDsparkBlock; ++j) {
+        if (d.token[j] != ids[j] || d.conf[j] != conf[j] || !std::isfinite(d.margin[j]) || !std::isfinite(conf[j]))
+            return 0;
+        const double p = std::clamp(double(conf[j]), .005, .995);
+        logits[j] = std::log(p / (1. - p));
+        base += c[j + 3] * logits[j];
+    }
+    double joint = 1., sum = 0., low = 1.;
+    int width = 1;
+    for (int j = 0; j < kDsparkBlock; ++j) {
+        sum += conf[j];
+        low = std::min(low, double(conf[j]));
+        const bool repeat = std::find(ids, ids + j, ids[j]) != ids + j;
+        const double gap = std::clamp(double(d.margin[j]), 0., 10.);
+        double v = base + j * c[1] + repeat * c[2] + c[8] * logits[j] + c[9] * sum / (j + 1) + c[10] * low;
+        v += gap * (c[11] + gap * c[12] + j * c[13]);
+        joint /= 1. + std::exp(-v);
+        if (joint <= .65) break;
+        ++width;
+    }
+    return width;
+}
 
 model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     if (!drafter_) return {model::Status::NotImplemented, "deepseek41: no drafter is loaded"};

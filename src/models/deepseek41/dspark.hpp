@@ -46,6 +46,8 @@ struct DsparkDraft {
     int32_t anchor = -1;                         ///< anchor token id this block was drafted from
     int32_t token[kDsparkBlock];                 ///< token[i] proposes the position i + 1 after the anchor
     float conf[kDsparkBlock];                    ///< the confidence head's estimate that token[i] is accepted
+    bool has_margin = false;                     ///< full greedy block from a single stream
+    float margin[kDsparkBlock] = {};             ///< top two proposal logits, subtracted before sampling
     int32_t q_ids[kDsparkBlock][kDsparkQMax];    ///< proposal support token ids per draft (-1 padded)
     float q_p[kDsparkBlock][kDsparkQMax];        ///< normalized proposal probabilities per draft (0.0f padded)
 };

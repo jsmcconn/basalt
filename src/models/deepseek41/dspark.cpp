@@ -319,6 +319,8 @@ bool DsparkDrafter::draft_end(DsparkDraft& out, std::string& err) {
     d.ms_head += all - body;
     out.n = d.n_out;
     out.drawn = d.block_drawn;
+    out.has_margin = !d.block_drawn && d.n_out == kT;
+    if (out.has_margin) std::copy_n(d.h_conf + kT, kT, out.margin);
     out.pos = d.block_pos;
     out.anchor = d.block_anchor;
     for (int i = 0; i < d.n_out; ++i) {
@@ -430,6 +432,7 @@ bool DsparkDrafter::draft_batch(const DsparkBatchItem* items, int count, DsparkD
                 const int no = n_outs[s];
                 const bool slot_drawn = it.draw != nullptr && it.draw->temperature > 0.0f;
                 o.n = no;
+                o.has_margin = false;
                 o.drawn = slot_drawn;
                 o.pos = it.pos;
                 o.anchor = it.anchor;

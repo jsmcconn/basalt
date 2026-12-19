@@ -279,6 +279,32 @@ int main() {
 
     // ---- Markov bias and confidence
     constexpr int kV = 129280;
+    {
+        std::mt19937 gen(973);
+        Dev<uint8_t> ws(argmax_workspace_bytes());
+        check(cudaMemset(ws.p, 0, ws.n), "proposal workspace");
+        Dev<int32_t> ids(2);
+        Dev<float> gap(1), x(kV);
+        std::vector<float> h(kV);
+        const int before = failures;
+        for (int j = 0; j < 160; ++j) {
+            int n = j < 4 ? 2 + j * 950 : kV;
+            for (float& f : h) f = (int(gen() % 90000) - 45000) * .001f;
+            if (j % 3 == 0) h[n - 1] = h[j % n] = 100.f;
+            if (j % 11 == 0) std::fill(h.begin(), h.end(), 1.f);
+            x.up(h);
+            argmax_index(x.p, n, ids.p, ws.p, qs);
+            proposal_max(x.p, n, ids.p + 1, gap.p, ws.p, qs);
+            check(cudaStreamSynchronize(qs), "proposal margin");
+            auto got = ids.down();
+            auto winner = std::max_element(h.begin(), h.begin() + n);
+            float best = *winner;
+            *winner = -std::numeric_limits<float>::infinity();
+            float second = *std::max_element(h.begin(), h.begin() + n);
+            if (got[0] != winner - h.begin() || got[1] != got[0] || gap.down()[0] != best - second) ++failures;
+        }
+        std::printf("%-22s %s\n", "proposal winner + gap", failures == before ? "ok" : "FAIL");
+    }
     std::vector<uint16_t> w2((size_t) kV * 256), w1((size_t) 8 * 256);
     auto bf16 = [&](float f) { uint32_t b; std::memcpy(&b, &f, 4); return (uint16_t) (b >> 16); };
     auto unbf = [&](uint16_t h) { uint32_t b = (uint32_t) h << 16; float f; std::memcpy(&f, &b, 4); return f; };

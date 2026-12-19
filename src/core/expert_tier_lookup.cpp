@@ -136,6 +136,7 @@ void ExpertTier::pool_victims() {
         classes_.clear();
         return;
     }
+    history_.advance();
     guests_.resize(owner_.size(),-1);
     for (auto& c : classes_) {
         c.main.clear();
@@ -148,7 +149,7 @@ void ExpertTier::pool_victims() {
             it = classes_.end()-1;
         }
         auto& q = peer ? it->peer : it->main;
-        q.push_back({slot,index,index < 0 ? -1.f : reuse_[index].score});
+        q.push_back({slot,index,index < 0 ? -1.f : reuse_[index].score + history_.protection(index)});
     };
     const auto scan = [&](int l, int64_t first, int64_t n) {
         for (int64_t s = first; s < first+n; ++s) {
@@ -181,6 +182,7 @@ void ExpertTier::observe(int layer, const Lookup& lk) {
         v[i].slow *= .979f;
     }
     for (int i=0;i<lk.k;++i) if (!lk.dropped[i]) {
+        history_.observe(layer * n_expert_ + lk.experts[i]);
         auto& a = v[lk.experts[i]];
         a.recent += .37f;
         a.medium += .083f;
@@ -204,8 +206,9 @@ int ExpertTier::direct_slot(int layer, int expert, bool peer) {
             std::pop_heap(q.begin(),q.end());
             q.pop_back();
         }
-        if (q.empty() || q.front().score + .012f > reuse_[key].score) continue;
-        if (!best || c.bytes < best->bytes) best = &c;
+        if (q.empty() || q.front().score + .012f > admission_score(key)) continue;
+        // Peer copies must match exactly. On the main card take the coldest compatible slot.
+        if (!best || (!peer && q.front().score < best->main.front().score)) best = &c;
     }
     if (!best) return -1;
     auto& q = peer ? best->peer : best->main;
@@ -845,6 +848,12 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
     // on cold first misses so they offload the CPU without evicting warm VRAM slots; repeat misses still admit.
     const bool single_miss_scratch = use_scratch && np == 1 && nf == 0 && win_tok < 4;
     int left = core::policy::adaptive_bus_count(np, nf, bus_share_[regime].load(std::memory_order_relaxed));
+    // For a pooled all-RAM backing, balance the two copy paths and the host workers.
+    // Round the smaller even batches down to a pair to avoid a trailing unpaired transfer.
+    if (!reuse_.empty() && nf == 0) {
+        left = np / 2;
+        if (np <= 14 && np % 4 == 2) --left;
+    }
     // A layer that sends every pinned miss over the bus pairs no CPU batch with it, so finish_cpu learns nothing and the
     // share freezes. Every 32nd such layer keeps its smallest miss on the CPU (near-zero overhead) to re-probe the split.
     if (nf == 0 && np >= 2 && left >= np && (bus_probe_tick_.fetch_add(1, std::memory_order_relaxed) & 31u) == 0) left = np - 1;
@@ -887,9 +896,9 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
         }
     }
     if (!reuse_.empty()) {
-        const auto* v = reuse_.data()+(size_t)layer*n_expert_;
-        std::sort(order,order+n_ord,[&](int a,int b) {
-            return v[lk.experts[a]].score > v[lk.experts[b]].score;
+        const int base = layer * n_expert_;
+        std::sort(order, order + n_ord, [&](int a, int b) {
+            return admission_score(base + lk.experts[a]) > admission_score(base + lk.experts[b]);
         });
     } else if (n_ord > 1) {
         std::stable_sort(order, order + n_ord, [&](int a, int b) {

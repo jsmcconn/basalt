@@ -363,7 +363,8 @@ public:
     /// with await_reads() and finish the CPU batch before the next lookup reuses the staging ring.
     int fetch(int layer, Lookup& lk, const Use* use = nullptr);
     /// fetch over a window of up to kMaxRows rows: expert i has the rows [start[i], start[i + 1]) of the window's entries.
-    int fetch_rows(int layer, Lookup& lk, const int* start);
+    /// prefer_cpu_pair lets the caller keep a pair of eligible misses together on the CPU between bus probes.
+    int fetch_rows(int layer, Lookup& lk, const int* start, bool prefer_cpu_pair = false);
     bool await_fetch(cudaStream_t main, std::string& err);
     /// Marks the point on `main` after which the last fetch()'s non-evicting scratch slots may be overwritten by a
     /// subsequent layer's fetch(). No-op when fetch_scratch is 0 or the last fetch used no scratch slot.
@@ -691,6 +692,7 @@ private:
     std::atomic<uint32_t> bus_obs_[core::policy::kBusRegimes]{};
     /// Multi-miss layers that sent every miss over the bus, counted to re-probe the split every 32nd one.
     std::atomic<uint32_t> bus_probe_tick_{0};
+    std::atomic<uint32_t> cpu_pair_tick_{0};   ///< one split probe per kCpuPairPeriod qualifying pairs
     std::atomic<bool> fetch_active_{false}; ///< the last fetch started bus copies; finish_cpu observes their events once
     bool fetch_main_ = false;               ///< the last active fetch recorded fetch_ev_ on the main card
     core::PeerExperts* fetch_peer_ = nullptr; ///< the last active fetch started copies on this peer card (or null)
@@ -783,7 +785,7 @@ private:
     bool open_route(std::string& err);
     void open_fetch_scratch(bool after_reclaim = false);
     void close_fetch_scratch();
-    int fetch_impl(int layer, Lookup& lk, const Use* use, const int* start);
+    int fetch_impl(int layer, Lookup& lk, const Use* use, const int* start, bool prefer_cpu_pair);
 
     // Unified-memory direct file->VRAM staging ring: bypasses the per-layer RAM LRU when file experts spill on a
     // unified-memory GPU by reading misses via FileReads into a small shared device-accessible host ring and copying

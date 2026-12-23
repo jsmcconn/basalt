@@ -64,7 +64,10 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     }
     core::ExpertTier::Lookup lk;
     if (!tier_->lookup(tl, uniq, nu, lk, err)) return false;
-    const int n_fetched = tier_->fetch_rows(tl, lk, start);
+    const bool cpu_pair = peer && per_expert && prefer_cpu_pair(T, lk, start, [&](int e) {
+        return kernels::cpu::stq_pair_supported(el.gu_type_of(e)) && kernels::cpu::stq_pair_supported(el.d_type_of(e));
+    }) && kernels::cpu::exl3_isa() == kernels::cpu::Exl3Isa::avx512;
+    const int n_fetched = tier_->fetch_rows(tl, lk, start, cpu_pair);
     WindowShares shares;
     for (int i = 0; i < nu; ++i) {
         if (lk.peer[i]) {

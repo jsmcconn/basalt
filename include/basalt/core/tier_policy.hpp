@@ -498,6 +498,13 @@ inline int adaptive_bus_count(int pinned, int file, float share) {
     return n < 0 ? 0 : n > pinned ? pinned : n;
 }
 
+// A split probe keeps the bus controller learning even when most pairs stay on the CPU.
+constexpr uint32_t kCpuPairPeriod = 32;
+inline bool cpu_pair_candidate(int pinned, int file, int bus) {
+    return pinned == 2 && file == 0 && bus == 1;
+}
+inline bool cpu_pair_probe(uint32_t ordinal) { return ordinal % kCpuPairPeriod == 0; }
+
 /// One fetch observation (the CPU share joined, the bus not awaited): the share shrinks when the bus was still busy,
 /// grows when it was idle, and always stays in [kBusShareMin, kBusShareMax]. The first kBusShareFastObs observations of
 /// a regime ramp by kBusShareFastStep so a short cold probe reaches the measured split quickly.

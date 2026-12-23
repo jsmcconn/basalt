@@ -2,6 +2,10 @@
 #include "models/deepseek41/ops_kernels_internal.hpp"
 #include "models/deepseek41/window_dispatch.hpp"
 
+#ifdef BASALT_TRACE_EXPERT_JOIN
+#include "models/deepseek41/join_trace.hpp"
+#endif
+
 namespace basalt::models::deepseek41 {
 
 // The routed experts of a window. The tier is asked once per distinct expert of the window; each card runs what it holds
@@ -37,6 +41,9 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
         armed.peer = peer;
     }
     await_ids(st, T * K);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    auto* sample = JoinTrace::begin(il, T);
+#endif
     // the window's distinct experts, each with its entries in row order (start: the entries' ranges, CSR)
     int32_t uniq[core::ExpertTier::kMaxK];
     int nu = 0;
@@ -64,7 +71,13 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     }
     core::ExpertTier::Lookup lk;
     if (!tier_->lookup(tl, uniq, nu, lk, err)) return false;
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->lookup = JoinSample::now();
+#endif
     const int n_fetched = tier_->fetch_rows(tl, lk, start);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->fetched = JoinSample::now();
+#endif
     WindowShares shares;
     for (int i = 0; i < nu; ++i) {
         if (lk.peer[i]) {
@@ -81,14 +94,25 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     core::JoinWord jw;
     CpuJoin join;   // also drain an early CPU batch if submitting the peer plan fails
     const auto start_cpu = [&] {
+#ifdef BASALT_TRACE_EXPERT_JOIN
+        core::ExpertJoinStamp::Scope capture(sample);
+        if (sample) sample->cpu_begin = JoinSample::now();
+#endif
         tier_->start_cpu_rows(tl, h_x_, lk, start, tok, row, h_rows_);
         join.tier = tier_.get();
+#ifdef BASALT_TRACE_EXPERT_JOIN
+        if (sample) sample->cpu_sent = JoinSample::now();
+#endif
     };
     const auto submit_peer = [&] {
         if (!peer) return true;
         int32_t kind[kLookupK] = {};
         for (int r = 0; r < T * K; ++r) kind[r] = !lk.peer[uidx[r]] ? 0 : lk.fetched[uidx[r]] ? 3 : 2;
-        return peer->raise(tl, h_ids_, kind, err);
+        const bool ok = peer->raise(tl, h_ids_, kind, err);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+        if (sample) sample->peer_sent = JoinSample::now();
+#endif
+        return ok;
     };
     if (!shares.dispatch(T, start_cpu, submit_peer)) return false;
 
@@ -286,6 +310,9 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     }
     // the second card's fetched experts run once their copies land, long after these launches
     if (peer && !peer->run_fetched(err)) return false;
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->peer_tail = JoinSample::now();
+#endif
     // the sum goes out now, behind the word the host writes once the CPU's and the second card's rows landed: its
     // launch and the next layer's are off the path from the last rows to the sum
     WindowRowPtrs rp{};
@@ -299,6 +326,13 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     }
     weighted_sum_window(rp, w, T, K, n, out, stream, shared_out);
     // Run any deferred host overlap work while GPU, peer, and CPU experts are all executing concurrently.
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) {
+        sample->queued = JoinSample::now();
+        sample->waited = jw.armed;
+        sample->reading = shares.reading;
+    }
+#endif
     bool overlap_ok = true;
     if (overlap_fn_) {
         auto fn = overlap_fn_;
@@ -308,13 +342,28 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
         overlap_ok = fn(ctx);
     }
     // the CPU's share ran while the GPU works; its rows land in their rows
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->enter = JoinSample::now();
+#endif
     if (shares.cpu) join.now();
     if (shares.reading) {
         if (!tier_->run_reading_cpu(tl, h_x_, lk, start, tok, row, h_rows_, err)) return false;
     }
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->joined = JoinSample::now();
+#endif
     if (shares.cpu || shares.reading) tier_->promote(tl, lk);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->promoted = JoinSample::now();
+#endif
     if (peer && !peer->finish(nullptr, err)) return false;
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->peer_done = JoinSample::now();
+#endif
     jw.raise();
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->finish(lk, el, start);
+#endif
     tier_->mark_gap(st);   // the promotions' copies start behind the sum, overlapping the next layer's attention/head
     tier_->pump(-1, 2 + T);
     for (int r = 0; r < T * K; ++r) h_ids_[r] = kIdPending;
@@ -381,9 +430,18 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
     }
     if (shared_out) await_ids(st, K);
     else core::window_sync::host_sync(st);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    auto* sample = JoinTrace::begin(il, 1);
+#endif
     core::ExpertTier::Lookup lk;
     if (!tier_->lookup(tl, h_ids_, K, lk, err)) return false;
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->lookup = JoinSample::now();
+#endif
     const int n_fetched = tier_->fetch(tl, lk);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->fetched = JoinSample::now();
+#endif
     // the second card's plan first: its share waits for it, and its rows are the last of the two cards' to land; the
     // experts it fetched over its own link are planned beside the ones it holds
     if (peer) {
@@ -399,12 +457,22 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
         reading = reading || lk.reading[k];
         on_peer = on_peer || lk.peer[k];
     }
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->peer_sent = JoinSample::now();
+#endif
     core::JoinWord jw;
     CpuJoin join;
     if (cpu) {
+#ifdef BASALT_TRACE_EXPERT_JOIN
+        core::ExpertJoinStamp::Scope capture(sample);
+        if (sample) sample->cpu_begin = JoinSample::now();
+#endif
         tier_->start_cpu(tl, h_x_, lk, h_rows_);
         join.tier = tier_.get();
     }
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->cpu_sent = JoinSample::now();
+#endif
 
     // the GPU's share: the experts the VRAM tier holds, one group each, writing the row of their router index; the
     // fetched ones in a second plan, once their copies landed, so the hits and the shared expert do not wait for them
@@ -578,6 +646,9 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
     }
     // the second card's fetched experts run once their copies land, long after these launches
     if (peer && !peer->run_fetched(err)) return false;
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->peer_tail = JoinSample::now();
+#endif
     // the sum goes out now, behind the word the host writes once the CPU's and the second card's rows landed: its
     // launch and the next layer's are off the path from the last rows to the sum
     RowPtrs rp{};
@@ -590,6 +661,13 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
         kernels::wait_word(d_join_, jw.value, stream);
     }
     weighted_sum_row_ptrs(rp, w, K, g_.n_embd, out, stream, shared_out);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) {
+        sample->queued = JoinSample::now();
+        sample->waited = jw.armed;
+        sample->reading = reading;
+    }
+#endif
     bool overlap_ok = true;
     if (overlap_fn_) {
         auto fn = overlap_fn_;
@@ -599,13 +677,28 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
         overlap_ok = fn(ctx);
     }
     // the CPU's share ran while the GPU works; its rows land in the router index's row
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->enter = JoinSample::now();
+#endif
     if (cpu) join.now();
     if (reading) {
         if (!tier_->run_reading_cpu(tl, h_x_, lk, nullptr, nullptr, nullptr, h_rows_, err)) return false;
     }
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->joined = JoinSample::now();
+#endif
     if (cpu || reading) tier_->promote(tl, lk);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->promoted = JoinSample::now();
+#endif
     if (peer && !peer->finish(nullptr, err)) return false;
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->peer_done = JoinSample::now();
+#endif
     jw.raise();
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    if (sample) sample->finish(lk, el, nullptr);
+#endif
     tier_->mark_gap(st);
     tier_->pump(-1, 3);
     for (int k = 0; k < K; ++k) h_ids_[k] = kIdPending;

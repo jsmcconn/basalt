@@ -367,7 +367,7 @@ void ExpertPool::drain_groups(int id, uint32_t epoch) {
         if (id >= 0) wstate_[(size_t) id].store(i, std::memory_order_relaxed);
         else { hstate_.store(i, std::memory_order_relaxed); hstate_ms_.store(now_ms(), std::memory_order_relaxed); }
         run_group_task(g, i, epoch);
-        done_.fetch_add(1, std::memory_order_release);
+        complete_task(id);
     }
 }
 
@@ -470,7 +470,7 @@ void ExpertPool::drain(int id, uint32_t epoch) {
                 native_down_range(e, r0, r1);
             }
         }
-        done_.fetch_add(1, std::memory_order_release);
+        complete_task(id);
     }
 }
 
@@ -728,6 +728,10 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
         tasks = n * (fused_gu_parts_ + fused_d_parts_);
     }
     idle_stop();
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    batch_stamp_ = core::ExpertJoinStamp::active;
+    if (batch_stamp_) ++batch_stamp_->batches;
+#endif
     if (!f.sparse_down && n_groups_ > 0) {
         // each group's share of the rows in its own list, the same parts per expert in each
         const int G = n_groups_;
@@ -771,6 +775,10 @@ void ExpertPool::finish_split_multi_native() {
     if (pend_tasks_ > 0) {
         drain(-1, pend_epoch_);
         wait_done(pend_tasks_);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+        if (batch_stamp_) batch_stamp_->drained = core::ExpertJoinStamp::now();
+        batch_stamp_ = nullptr;
+#endif
         hstate_.store(kIdle, std::memory_order_relaxed);
         hstate_ms_.store(now_ms(), std::memory_order_relaxed);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pend_t0_).count();

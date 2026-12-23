@@ -171,6 +171,12 @@ int main(int argc, char** argv) {
         }
     };
 
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    // Keep stamps alive until the pool has stopped, including late publications after a final job.
+    using Stamp = basalt::core::ExpertJoinStamp;
+    const int per_driver = (std::max)(1, iters / 2);
+    std::vector<Stamp> stamps((size_t) (3 * per_driver));
+#endif
     cpu::ExpertPool pool(8);
     std::printf("pool_shared_test: %d workers + host, %d iterations per driver\n", pool.workers(), iters);
 
@@ -215,12 +221,17 @@ int main(int argc, char** argv) {
             }
         });
     for (int d = 0; d < 3; ++d)
-        th.emplace_back([&] {
+        th.emplace_back([&, d] {
+            (void) d;
             Outs my = alloc_outs();
             std::vector<cpu::ExpertJobMulti> jobs;
             make_jobs(jobs, my);
             for (int i = 0; i < (std::max)(1, iters / 2); ++i) {
                 for (auto& v : my) std::fill(v.begin(), v.end(), 0.f);
+#ifdef BASALT_TRACE_EXPERT_JOIN
+                auto& stamp = stamps[(size_t) (d * per_driver + i)];
+                Stamp::Scope scope(&stamp);
+#endif
                 const bool held = pool.start_split_multi_native(fmt, jobs.data(), NJ);   // the decode window's pair
                 if (!held) bad.fetch_add(1);
                 std::this_thread::sleep_for(std::chrono::microseconds(30));
@@ -233,6 +244,16 @@ int main(int argc, char** argv) {
         });
     for (auto& t : th) t.join();
     std::printf("  %d batches and %d start/finish pairs through one pool\n", done.load(), pairs.load());
+
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    const int64_t deadline = Stamp::now() + 1000000000;
+    for (auto& stamp : stamps) {
+        while (!stamp.last.load() && Stamp::now() < deadline) std::this_thread::yield();
+        if (stamp.batches != 1 || !stamp.drained || !stamp.last.load()) bad.fetch_add(1);
+    }
+    if (Stamp::active != nullptr) bad.fetch_add(1);
+    std::printf("  checked %zu split completion stamps\n", stamps.size());
+#endif
 
     // n == 0 and >kMaxSplitMulti batches do not leave the gate held; an unmatched finish is a no-op
     pool.finish_split_multi_native();

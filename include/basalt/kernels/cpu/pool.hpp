@@ -18,6 +18,9 @@
 // successful claim. The host keeps the batch description intact until each claimed job signals `done`. A batch ends
 // with its last job, so a worker descheduled between claims holds up nobody.
 #pragma once
+#ifdef BASALT_TRACE_EXPERT_JOIN
+#include "basalt/core/expert_join_stamp.hpp"
+#endif
 
 #include "basalt/kernels/cpu/expert.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -306,6 +309,23 @@ private:
     bool idle_live_ = false;
     alignas(64) std::atomic<bool> idle_halt_{false};
     int njobs_ = 0;
+#ifdef BASALT_TRACE_EXPERT_JOIN
+    core::ExpertJoinStamp* batch_stamp_ = nullptr;
+#endif
+    void complete_task(int id) {
+#ifdef BASALT_TRACE_EXPERT_JOIN
+        // Capture all batch data before the release. The next batch can start immediately afterwards.
+        auto* stamp = batch_stamp_;
+        const auto jobs = (uint32_t) njobs_;
+        if (done_.fetch_add(1, std::memory_order_release) + 1 == jobs && stamp) {
+            const auto t = core::ExpertJoinStamp::now();
+            stamp->last.store(id < 0 ? -t : t, std::memory_order_relaxed);
+        }
+#else
+        (void) id;
+        done_.fetch_add(1, std::memory_order_release);
+#endif
+    }
     std::atomic<int> mode_{0};   // 7 idle work, 8 native, 9 grouped native
     ExpertJobMulti* mjobs_ = nullptr;
     struct SplitBufMulti {

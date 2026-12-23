@@ -467,9 +467,13 @@ __device__ __forceinline__ void exl3_pair_bands_v8_stage(const PairV8Args& a,
             const bool pre = preloaded && (gi == (int) blockIdx.y) && (e == e0);
             if constexpr (LOW_RATE) {
                 if (nc <= 4) {
-                    band_pair_cpasync_narrow<1, STAGE_W>(tiles, n, bk.mult, bk.mask0, bk.mask1, b0, b1, xm,
-                                                         (size_t) e, nc, a.n_in, part[0][warp], part[1][warp],
-                                                         wsmem[warp], lane, pre);
+                    if (n == 38)
+                        band_pair_cpasync_narrow_static<38, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in,
+                                                                     part[0][warp], part[1][warp], wsmem[warp], lane, pre);
+                    else
+                        band_pair_cpasync_narrow<1, STAGE_W>(tiles, n, bk.mult, bk.mask0, bk.mask1, b0, b1, xm,
+                                                             (size_t) e, nc, a.n_in, part[0][warp], part[1][warp],
+                                                             wsmem[warp], lane, pre);
                 } else {
                     band_pair_cpasync_wide<1, STAGE_W, true>(tiles, n, bk.mult, bk.mask0, bk.mask1, b0, b1, xm,
                                                              (size_t) e, nc, a.n_in, part[0][warp], part[1][warp],
@@ -478,9 +482,11 @@ __device__ __forceinline__ void exl3_pair_bands_v8_stage(const PairV8Args& a,
             } else {
                 if (nc <= 4) {
                     switch (n) {
+                        case 38: band_pair_cpasync_narrow_static<38, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;
                         case 44: band_pair_cpasync_narrow_static<44, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;
                         case 46: band_pair_cpasync_narrow_static<46, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;
                         case 48: band_pair_cpasync_narrow_static<48, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;
+                        case 50: band_pair_cpasync_narrow_static<50, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;
                         case 52: band_pair_cpasync_narrow_static<52, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;
                         case 54: band_pair_cpasync_narrow_static<54, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;
                         case 56: band_pair_cpasync_narrow_static<56, STAGE_W>(tiles, b0, b1, xm, (size_t) e, nc, a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, pre); break;

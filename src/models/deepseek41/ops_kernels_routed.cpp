@@ -1,5 +1,6 @@
 // src/models/deepseek41/ops_kernels_routed.cpp - KernelOps routed and shared experts: window lookup, id waits and the shared-expert graphs.
 #include "models/deepseek41/ops_kernels_internal.hpp"
+#include "models/deepseek41/window_dispatch.hpp"
 
 namespace basalt::models::deepseek41 {
 
@@ -72,34 +73,39 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     core::ExpertTier::Lookup lk;
     if (!tier_->lookup(tl, uniq, nu, lk, err)) return false;
     const int n_fetched = tier_->fetch_rows(tl, lk, start);
-    bool cpu = false, reading = false, on_peer = false;
+    WindowShares shares;
     for (int i = 0; i < nu; ++i) {
-        cpu = cpu || (!lk.dev[i] && !lk.peer[i] && !lk.reading[i] && !lk.dropped[i]);
-        reading = reading || lk.reading[i];
-        on_peer = on_peer || lk.peer[i];
+        if (lk.peer[i]) {
+            shares.peer = true;
+            shares.peer_fetch |= lk.fetched[i];
+        } else if (lk.reading[i]) {
+            shares.reading = true;
+        } else if (!lk.dev[i] && !lk.dropped[i]) {
+            shares.cpu = true;
+            shares.stq_cpu &= kernels::cpu::stq_pair_supported(el.gu_type_of(uniq[i])) &&
+                              kernels::cpu::stq_pair_supported(el.d_type_of(uniq[i]));
+        }
     }
     const bool p2p_direct = peer != nullptr && peer->p2p_output();
-    const bool p2p_join = p2p_direct && peer->p2p_signal() && on_peer && !cpu && !reading;
+    const bool p2p_join = p2p_direct && peer->p2p_signal() && shares.peer && !shares.cpu && !shares.reading;
     uint32_t peer_seq = 0;
     if (p2p_join) {
         peer_seq = ++sc_->peer_join_seq;
         if (peer_seq == 0) peer_seq = ++sc_->peer_join_seq;
     }
-    // the second card's plan first: its share waits for it, and its rows are the last of the two cards' to land; the
-    // experts it fetched over its own link are planned beside the ones it holds
-    if (peer) {
-        int32_t kind[kLookupK] = {};
-        for (int r = 0; r < T * K; ++r) kind[r] = !lk.peer[uidx[r]] ? 0 : lk.fetched[uidx[r]] ? 3 : 2;
-        if (!peer->raise(tl, h_ids_, kind, err, peer_seq)) return false;
-    }
-    // then the CPU's share: it takes longest, and the pool's workers run it while the main card's share launches;
-    // the experts still being read from the file follow it
     core::JoinWord jw;
     CpuJoin join;
-    if (cpu) {
+    const auto start_cpu = [&] {
         tier_->start_cpu_rows(tl, h_x_, lk, start, tok, row, h_rows_);
         join.tier = tier_.get();
-    }
+    };
+    const auto submit_peer = [&] {
+        if (!peer) return true;
+        int32_t kind[kLookupK] = {};
+        for (int r = 0; r < T * K; ++r) kind[r] = !lk.peer[uidx[r]] ? 0 : lk.fetched[uidx[r]] ? 3 : 2;
+        return peer->raise(tl, h_ids_, kind, err, peer_seq);
+    };
+    if (!shares.dispatch(T, start_cpu, submit_peer)) return false;
 
     // the GPU's share: the experts the VRAM tier holds; the fetched ones in a second plan, once their copies landed.
     // Pack only active words: [ptr(2*ng) | start(ng+1) | ng(1) | dst(ne) | tok(ne)]. ptr starts at offset 0 (8-byte
@@ -304,7 +310,7 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
                       : lk.dropped[uidx[r]] ? tier_->zero_row() : d_rows_ + (size_t) r * n;
     if (p2p_join) {
         kernels::wait_word(d_peer_join_, peer_seq, stream);
-    } else if (cpu || reading || on_peer) {
+    } else if (shares.cpu || shares.reading || shares.peer) {
         jw.word = h_join_;
         jw.value = ++sc_->join_seq;
         jw.armed = true;
@@ -321,11 +327,11 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
         overlap_ok = fn(ctx);
     }
     // the CPU's share ran while the GPU works; its rows land in their rows
-    if (cpu) join.now();
-    if (reading) {
+    if (shares.cpu) join.now();
+    if (shares.reading) {
         if (!tier_->run_reading_cpu(tl, h_x_, lk, start, tok, row, h_rows_, err)) return false;
     }
-    if (cpu || reading) tier_->promote(tl, lk);
+    if (shares.cpu || shares.reading) tier_->promote(tl, lk);
     // When direct P2P signaling orders the primary weighted sum and gap event behind the peer scatter, return before
     // spinning on the peer stream so the host queues the next layer's head graph while both cards finish this layer;
     // the next layer's prepare_for_copy_pump (or end_window) drains the peer stream before reusing staging or slots.

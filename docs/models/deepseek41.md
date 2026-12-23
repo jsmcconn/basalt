@@ -76,7 +76,7 @@ bin/basalt serve DeepSeek-V4.1-Flash-1214-STQ-2.250bpw.basalt --gpu 0,1 --gpu-mo
 On one card or in `--gpu-mode peer` with every other expert in RAM, the main card's homes follow use: in layers with per-expert
 sizes a main-card home gives way to an expert of its own size, which takes one free RAM place per layer for each size found both on
 the main card and in RAM. With a dedicated STQ peer and enough RAM for exchanges, its compact homes also follow use.
-A promotion can replace only an older, less-used peer home of the same byte width. Without the RAM for those places, homes stay fixed and only the copy
+A promotion can replace only an older, less-used peer home of the same byte width. Short two- and three-row STQ windows can start CPU work before submitting resident peer work, avoiding that wait when neither side is reading weights. Without the RAM for those places, homes stay fixed and only the copy
 slots beside them adapt. The engine logs which at the start; no flag.
 
 ## Memory

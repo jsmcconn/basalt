@@ -126,16 +126,18 @@ void ExpertTier::settle() {
 void ExpertTier::begin_token(int n_tokens) {
     if (!uses_.empty() && core::policy::use_half_life(token_, (uint64_t) n_tokens))
         for (uint16_t& u : uses_) u >>= 1;
-    const int half_life = rotate_peer_ ? s_.peer_rotation.half_life : s_.victim_half_life;
-    if (!looks_.empty() && core::policy::crosses(token_, (uint64_t) n_tokens, (uint64_t) half_life))
-        for (uint16_t& u : looks_) u >>= 1;
+    core::policy::age_looks(looks_, token_, n_tokens, s_.victim_half_life);
+    core::policy::age_looks(peer_looks_, token_, n_tokens, s_.peer_rotation.half_life);
     token_ += (uint64_t) n_tokens;
     claims_ = 0;
     claim_cap_ = s_.claims_per_row > 0 ? s_.claims_per_row * std::max(n_tokens, 1) : (int) kMaxPending;
     window_tokens_.store(std::max(n_tokens, 1), std::memory_order_relaxed);
 }
 
-void ExpertTier::forget_use() { std::fill(looks_.begin(), looks_.end(), (uint16_t) 0); }
+void ExpertTier::forget_use() {
+    std::fill(looks_.begin(), looks_.end(), (uint16_t) 0);
+    std::fill(peer_looks_.begin(), peer_looks_.end(), (uint16_t) 0);
+}
 
 bool ExpertTier::lookup(int layer, const int32_t* ids, int k, Lookup& lk, std::string& err) {
     drain_direct_pending();
@@ -163,6 +165,7 @@ bool ExpertTier::lookup(int layer, const int32_t* ids, int k, Lookup& lk, std::s
         stamp_[idx] = now;
         map_.note(layer, e);
         if (!looks_.empty()) core::policy::count_look(looks_[idx]);
+        if (!peer_looks_.empty()) core::policy::count_look(peer_looks_[idx]);
         const int32_t s = res_[idx];
         lk.peer[i] = nullptr;
         if (s >= 0) {
@@ -604,7 +607,7 @@ bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
     int32_t slot = -1;
     if (rotate_peer_) {
         const auto& policy = s_.peer_rotation;
-        const int score = looks_[base + e];
+        const int score = peer_looks_[base + e];
         if (score < policy.min_lead) return false;
         const uint64_t age = (uint64_t) n_layers_ * policy.protect_windows;
         const int64_t first = (int64_t) layer * homes_.peer;
@@ -616,7 +619,7 @@ bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
             const size_t index = base + out;
             const uint64_t last = stamp_[index];
             if (last == tick_ || (last && tick_ - last < age)) continue;
-            const int count = looks_[index];
+            const int count = peer_looks_[index];
             if (count < lowest || (count == lowest && last < oldest)) {
                 lowest = count;
                 oldest = last;

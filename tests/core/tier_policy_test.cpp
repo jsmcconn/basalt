@@ -339,6 +339,20 @@ int main() {
         for (uint64_t t = 0; t < 10 * 256; t += 3) halvings += crosses(t, 3, 256);
         CHECK(halvings == 10);
         CHECK(!crosses(5, 1000, 0));
+        std::vector<uint16_t> main_scores{14, 1}, peer_scores = main_scores;
+        auto age = [&](uint64_t start, int rows) {
+            age_looks(main_scores, start, rows, 256);
+            age_looks(peer_scores, start, rows, 64);
+        };
+        age(61, 2);
+        CHECK(main_scores == peer_scores && main_scores[0] == 14);
+        age(63, 3);
+        CHECK(main_scores[0] == 14 && main_scores[1] == 1 && peer_scores[0] == 7 && peer_scores[1] == 0);
+        age(126, 2);
+        age(191, 2);
+        CHECK(main_scores[0] == 14 && peer_scores[0] == 1);
+        age(254, 3);
+        CHECK(main_scores[0] == 7 && main_scores[1] == 0 && peer_scores[0] == 0);
         CHECK(yields_before(1, 100, 2, 50));   // fewer lookups first, however recent
         CHECK(yields_before(3, 40, 3, 50));    // the older among equals
         CHECK(!yields_before(3, 50, 3, 50));

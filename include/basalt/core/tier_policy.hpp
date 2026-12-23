@@ -40,6 +40,12 @@ inline void count_look(uint16_t& looks) {
     if (looks < kLookCap) ++looks;
 }
 
+/// Each card keeps its own horizon even when both observe the same routed experts.
+inline void age_looks(std::vector<uint16_t>& scores, uint64_t token, int n_tokens, int period) {
+    if (!scores.empty() && period > 0 && crosses(token, (uint64_t) n_tokens, (uint64_t) period))
+        for (uint16_t& score : scores) score >>= 1;
+}
+
 /// With victims picked by use: whether a slot whose expert has `looks_a` lookups and was last used at `stamp_a` gives way
 /// before one with `looks_b` and `stamp_b`. Fewer lookups first; the one used longest ago among equals.
 inline bool yields_before(uint16_t looks_a, uint64_t stamp_a, uint16_t looks_b, uint64_t stamp_b) {

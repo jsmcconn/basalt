@@ -127,7 +127,7 @@ struct ExpertTierSpec {
     /// Optional admission policy for equal-width exchanges in RAM-backed peer layers. A recently used peer expert stays
     /// resident, and a repeat miss must exceed its victim by at least min_lead lookups to take its place.
     struct PeerRotation {
-        int half_life = 0;   ///< verified rows between halvings of the shared lookup scores (0 disables rotation)
+        int half_life = 0;   ///< verified rows between halvings of the peer lookup scores (0 disables rotation)
         int min_lead = 0;
         int protect_windows = 0;
     } peer_rotation;
@@ -654,6 +654,7 @@ private:
     int64_t planned_per_layer_ = 0;         ///< the base slots a reclaim opens again when they fit (the largest lent)
     std::vector<int32_t> res_;              ///< [layer * n_expert + e] VRAM slot or -1
     std::vector<uint64_t> stamp_;           ///< [layer * n_expert + e] last use
+    std::vector<uint16_t> peer_looks_;      ///< rotation scores on the peer's shorter horizon, empty without rotation
     std::vector<uint16_t> looks_;           ///< [layer * n_expert + e] lookups, halved every victim_half_life tokens (empty when 0)
     std::vector<int32_t> owner_;            ///< [slot] expert it holds or is receiving, or -1
     std::vector<uint8_t> busy_;             ///< [slot] a promotion is copying into it

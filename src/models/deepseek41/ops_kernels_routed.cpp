@@ -1,5 +1,6 @@
 // src/models/deepseek41/ops_kernels_routed.cpp - KernelOps routed and shared experts: window lookup, id waits and the shared-expert graphs.
 #include "models/deepseek41/ops_kernels_internal.hpp"
+#include "models/deepseek41/window_dispatch.hpp"
 
 namespace basalt::models::deepseek41 {
 
@@ -64,27 +65,32 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     core::ExpertTier::Lookup lk;
     if (!tier_->lookup(tl, uniq, nu, lk, err)) return false;
     const int n_fetched = tier_->fetch_rows(tl, lk, start);
-    // the second card's plan first: its share waits for it, and its rows are the last of the two cards' to land; the
-    // experts it fetched over its own link are planned beside the ones it holds
-    if (peer) {
-        int32_t kind[kLookupK] = {};
-        for (int r = 0; r < T * K; ++r) kind[r] = !lk.peer[uidx[r]] ? 0 : lk.fetched[uidx[r]] ? 3 : 2;
-        if (!peer->raise(tl, h_ids_, kind, err)) return false;
-    }
-    // then the CPU's share: it takes longest, and the pool's workers run it while the main card's share launches;
-    // the experts still being read from the file follow it
-    bool cpu = false, reading = false, on_peer = false;
+    WindowShares shares;
     for (int i = 0; i < nu; ++i) {
-        cpu = cpu || (!lk.dev[i] && !lk.peer[i] && !lk.reading[i] && !lk.dropped[i]);
-        reading = reading || lk.reading[i];
-        on_peer = on_peer || lk.peer[i];
+        if (lk.peer[i]) {
+            shares.peer = true;
+            shares.peer_fetch |= lk.fetched[i];
+        } else if (lk.reading[i]) {
+            shares.reading = true;
+        } else if (!lk.dev[i] && !lk.dropped[i]) {
+            shares.cpu = true;
+            shares.stq_cpu &= kernels::cpu::stq_pair_supported(el.gu_type_of(uniq[i])) &&
+                              kernels::cpu::stq_pair_supported(el.d_type_of(uniq[i]));
+        }
     }
     core::JoinWord jw;
-    CpuJoin join;
-    if (cpu) {
+    CpuJoin join;   // also drain an early CPU batch if submitting the peer plan fails
+    const auto start_cpu = [&] {
         tier_->start_cpu_rows(tl, h_x_, lk, start, tok, row, h_rows_);
         join.tier = tier_.get();
-    }
+    };
+    const auto submit_peer = [&] {
+        if (!peer) return true;
+        int32_t kind[kLookupK] = {};
+        for (int r = 0; r < T * K; ++r) kind[r] = !lk.peer[uidx[r]] ? 0 : lk.fetched[uidx[r]] ? 3 : 2;
+        return peer->raise(tl, h_ids_, kind, err);
+    };
+    if (!shares.dispatch(T, start_cpu, submit_peer)) return false;
 
     // the GPU's share: the experts the VRAM tier holds; the fetched ones in a second plan, once their copies landed.
     // Pack only active words: [ptr(2*ng) | start(ng+1) | ng(1) | dst(ne) | tok(ne)]. ptr starts at offset 0 (8-byte
@@ -285,7 +291,7 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     WindowRowPtrs rp{};
     for (int r = 0; r < T * K; ++r)
         rp.p[r] = lk.dev[uidx[r]] ? ex_rows_ + (size_t) r * n : lk.dropped[uidx[r]] ? tier_->zero_row() : d_rows_ + (size_t) r * n;
-    if (cpu || reading || on_peer) {
+    if (shares.cpu || shares.reading || shares.peer) {
         jw.word = h_join_;
         jw.value = ++sc_->join_seq;
         jw.armed = true;
@@ -302,11 +308,11 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
         overlap_ok = fn(ctx);
     }
     // the CPU's share ran while the GPU works; its rows land in their rows
-    if (cpu) join.now();
-    if (reading) {
+    if (shares.cpu) join.now();
+    if (shares.reading) {
         if (!tier_->run_reading_cpu(tl, h_x_, lk, start, tok, row, h_rows_, err)) return false;
     }
-    if (cpu || reading) tier_->promote(tl, lk);
+    if (shares.cpu || shares.reading) tier_->promote(tl, lk);
     if (peer && !peer->finish(nullptr, err)) return false;
     jw.raise();
     tier_->mark_gap(st);   // the promotions' copies start behind the sum, overlapping the next layer's attention/head

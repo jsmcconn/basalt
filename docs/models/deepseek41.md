@@ -143,6 +143,10 @@ of exactly the same byte size. This needs zero file spill and space for one RAM 
 per layer and peer width. Otherwise the compact peer placement stays fixed. The main card keeps
 its permanent experts. These exchanges do not change which experts the router selects.
 
+For two- and three-row decode windows with STQ work on the CPU and resident peer experts,
+the CPU starts before submission of the peer plan. A peer fetch or file read keeps peer-first
+submission. The weighted sum still waits for both results.
+
 ## Long prompts
 
 - Chunks are 16,384 tokens, halved down to 256 to fit memory.

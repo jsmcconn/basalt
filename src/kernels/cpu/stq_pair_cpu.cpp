@@ -200,7 +200,7 @@ void stq_dequant_inner(int type, const uint8_t* w, int n_in, int n_out, float* o
 }
 
 void stq_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out,
-              int r0, int r1) {
+              int r0, int r1, bool stream) {
     const int n = stq_pair_n(type);
     if (n == 0 || !exl3_isa_ok(isa) || nt < 1 || nt > kExl3MaxTokens || n_in > kExl3MaxN || n_in % kExl3Had ||
         (r0 | r1) % 16) {
@@ -214,7 +214,7 @@ void stq_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act* 
             return;
         }
     }
-    if (isa == Exl3Isa::avx512) exl3_detail::stq_rows_avx512(n, w, n_in, a, nt, out, r0, r1);
+    if (isa == Exl3Isa::avx512) exl3_detail::stq_rows_avx512(n, w, n_in, a, nt, out, r0, r1, stream);
     else if (isa == Exl3Isa::avx2) {
         static const bool vnni = cpu_avxvnni_ok();
         if (vnni) exl3_detail::stq_rows_avx2_vnni(n, w, n_in, a, nt, out, r0, r1);
@@ -308,7 +308,7 @@ void stq_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const
 }
 
 void stq_gu_rows_prepped_one(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* act, int nt,
-                             float* const* out, int r0, int r1, bool up) {
+                             float* const* out, int r0, int r1, bool up, bool stream) {
     // Pair-major PAIR1 tiles group two 16-row output bands; align pool slices to 32 rows when n_ff permits so
     // every slice keeps 100% band pairing in stq_pair_avx2.
     if (f.n_ff % 32 == 0) {
@@ -322,7 +322,7 @@ void stq_gu_rows_prepped_one(Exl3Isa isa, const NativeFmt& f, const uint8_t* blo
     const int ne = (int) f.n_embd;
     for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens)
         stq_rows(isa, f.gu_type, blob + (up ? f.up_off : 0), ne, act + t0, std::min(nt - t0, kExl3MaxTokens), out + t0,
-                 r0, r1);
+                 r0, r1, stream);
 }
 
 void stq_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* g_act,
@@ -332,13 +332,14 @@ void stq_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, c
 }
 
 void stq_down_rows_prepped_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* d_act, int nt,
-                               float* const* out, int r0, int r1) {
+                               float* const* out, int r0, int r1, bool stream) {
     r0 = up32(r0);
     r1 = up32(r1);
     if (r0 >= r1) return;
     const int nf = (int) f.n_ff;
     for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens)
-        stq_rows(isa, f.d_type, blob + f.down_off, nf, d_act + t0, std::min(nt - t0, kExl3MaxTokens), out + t0, r0, r1);
+        stq_rows(isa, f.d_type, blob + f.down_off, nf, d_act + t0, std::min(nt - t0, kExl3MaxTokens), out + t0,
+                 r0, r1, stream);
 }
 
 void stq_down_finish_blocks(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, int nt, float* const* out, int b0,

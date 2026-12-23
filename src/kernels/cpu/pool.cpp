@@ -604,6 +604,7 @@ void ExpertPool::run_phase(int mode, int n_tasks) {
 int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int nb, double& gu_share) {
     mjobs_ = jobs;
     nfmt_ = &f;
+    stream_stq_ = false;
     if (f.down_sectors && !sector_plans_tried_ && cpu_avx512_ok()) {
         sector_plans_tried_ = true;
         // If memory is tight, native_down_rows can still read the resident layout directly.
@@ -717,6 +718,15 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
     }
     pend_t0_ = std::chrono::steady_clock::now();
     int tasks = split_multi_batch(f, jobs, n, pend_gu_share_);
+    // Each task streams exactly one pair of bands. Keep the wider cuts when rows reuse the same weights.
+    if (fused_stq_ && n > 1 && exl3_isa() == Exl3Isa::avx512 &&
+        std::all_of(jobs, jobs + n, [](const ExpertJobMulti& j) { return j.nt == 1; })) {
+        static_assert(kMaxSplitMulti * (2 * kNativeMaxFF + kExl3MaxN) / 32 <= 0xffff);
+        stream_stq_ = true;
+        fused_gu_parts_ = 2 * (int) f.n_ff / 32;
+        fused_d_parts_ = (int) f.n_embd / 32;
+        tasks = n * (fused_gu_parts_ + fused_d_parts_);
+    }
     idle_stop();
     if (!f.sparse_down && n_groups_ > 0) {
         // each group's share of the rows in its own list, the same parts per expert in each

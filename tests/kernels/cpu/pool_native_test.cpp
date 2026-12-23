@@ -433,13 +433,18 @@ int main(int argc, char** argv) {
             }
         }
         // STQ_PAIR1 batches through start/finish as the expert tier issues them: experts of mixed rates, one to three
-        // tokens each, against native_gu_rows / native_down_rows one expert at a time.
-        {
-            constexpr int kSH = 1280, kSF = 768, kSE = 13;
+        // tokens each, against native_gu_rows / native_down_rows one expert at a time. Also check one token per
+        // expert at the full 5120 x 2304 geometry and the transition back to the ordinary cuts.
+        for (const bool single : {true, false}) {
+            constexpr int kSE = 13;
+            const int kSH = single ? 5120 : 1280, kSF = single ? 2304 : 768;
+            const int count = single ? 4 : kSE;
             std::mt19937 srng(0x5791u);
             std::normal_distribution<float> snd(0.f, 1.f);
             std::uniform_real_distribution<float> svd(0.5f, 1.5f);
-            const int rates[3][2] = {{3, 4}, {4, 5}, {7, 8}};
+            const int compact[3][2] = {{3, 4}, {4, 5}, {7, 8}};
+            const int full[3][2] = {{12, 13}, {10, 11}, {7, 8}};
+            const auto& rates = single ? full : compact;
             cpu::NativeFmt sf[3];
             bool fmt_ok = true;
             for (int k = 0; k < 3; ++k)
@@ -450,7 +455,7 @@ int main(int argc, char** argv) {
                     fmt_ok = false;
                 }
             std::vector<std::vector<uint8_t>> sblob(kSE);
-            for (int e = 0; fmt_ok && e < kSE; ++e) {
+            for (int e = 0; fmt_ok && e < count; ++e) {
                 const cpu::NativeFmt& f = sf[e % 3];
                 sblob[(size_t) e].resize(f.bytes);
                 uint8_t* p = sblob[(size_t) e].data();
@@ -466,14 +471,15 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < kSH; ++i) sx[(size_t) t][(size_t) i] = snd(srng);
                 cpu::native_quant_act(sf[0], sx[(size_t) t].data(), sact[(size_t) t].data());
             }
-            for (int nb : {1, 2, 3, 7, 13}) {
+            for (int nb : {1, 2, 3, 4, 7, 13}) {
+                if (nb > count) continue;
                 if (!fmt_ok) break;
                 cpu::ExpertJobMulti jobs[kSE];
                 std::vector<std::vector<float>> got((size_t) 3 * nb, std::vector<float>(kSH, kSentinel));
                 std::vector<std::vector<float>> want((size_t) 3 * nb, std::vector<float>(kSH));
                 for (int e = 0; e < nb; ++e) {
                     const cpu::NativeFmt& f = sf[e % 3];
-                    const int nt = 1 + (e + nb) % 3;
+                    const int nt = single ? 1 : 1 + (e + nb) % 3;
                     const void* ap[3];
                     float* wp[3];
                     std::vector<std::vector<float>> ff(3, std::vector<float>(kSF));

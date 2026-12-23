@@ -428,7 +428,8 @@ STQ512_FORCEINLINE void prep_block_q512_split(const Exl3Act* const* a, int b, __
 }
 
 template<int NT, int SH>
-void stq_rows_nt512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, float* const* out, int r0, int r1) {
+void stq_rows_nt512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, float* const* out, int r0, int r1,
+                    bool stream = false) {
     const OddTables512& tb = odd_tables512(n);
     const StqPair& p = stq_pair_row(n);
     const int it = n_in / 16;
@@ -448,6 +449,15 @@ void stq_rows_nt512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, 
         }
         for (int b = 0; b < it / 8; ++b) {
             const size_t blk_off = (size_t) (8 * b) * tile_stride;
+            if constexpr (NT == 1) {
+                // One aligned band pair consumes eight consecutive tile pairs per input block.
+                // Hint only addresses in the next block of these rows, including at the end of a blob.
+                if (stream && n_bands == 2 && !(band & 1) && b + 1 < it / 8) {
+                    const uint8_t* next = band_base[0] + blk_off + 8 * tile_stride;
+                    for (size_t off = 0; off < 8 * tile_stride; off += 64)
+                        _mm_prefetch(reinterpret_cast<const char*>(next + off), _MM_HINT_NTA);
+                }
+            }
             if constexpr (NT <= 3) {
                 __m512i q512_0[8][NT], q512_1[8][NT];
                 prep_block_q512_split<NT>(a, b, q512_0, q512_1);
@@ -472,9 +482,9 @@ void stq_rows_nt512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, 
 
 template<int SH>
 void stq_rows_sh512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0,
-                    int r1) {
+                    int r1, bool stream) {
     switch (nt) {
-        case 1: stq_rows_nt512<1, SH>(n, w, n_in, a, out, r0, r1); break;
+        case 1: stq_rows_nt512<1, SH>(n, w, n_in, a, out, r0, r1, stream); break;
         case 2: stq_rows_nt512<2, SH>(n, w, n_in, a, out, r0, r1); break;
         case 3: stq_rows_nt512<3, SH>(n, w, n_in, a, out, r0, r1); break;
         case 4: stq_rows_nt512<4, SH>(n, w, n_in, a, out, r0, r1); break;
@@ -488,10 +498,10 @@ void stq_rows_sh512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, 
 }  // namespace
 
 void stq_rows_avx512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0,
-                     int r1) {
+                     int r1, bool stream) {
     const int sh = odd_tables512(n).share;
-    if (sh == 2) stq_rows_sh512<2>(n, w, n_in, a, nt, out, r0, r1);
-    else stq_rows_sh512<1>(n, w, n_in, a, nt, out, r0, r1);
+    if (sh == 2) stq_rows_sh512<2>(n, w, n_in, a, nt, out, r0, r1, stream);
+    else stq_rows_sh512<1>(n, w, n_in, a, nt, out, r0, r1, stream);
 }
 
 }  // namespace basalt::kernels::cpu::exl3_detail

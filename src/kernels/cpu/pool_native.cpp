@@ -104,7 +104,8 @@ void ExpertPool::native_gu_range(int e, int r0, int r1, int which) {
             }
         }
         if (which >= 0)
-            stq_gu_rows_prepped_one(isa, jf, j.blob, which ? ua : ga, j.nt, which ? up : gp, r0, r1, which == 1);
+            stq_gu_rows_prepped_one(isa, jf, j.blob, which ? ua : ga, j.nt, which ? up : gp, r0, r1, which == 1,
+                                    stream_stq_);
         else if (stq_pair_supported(jf.gu_type))
             stq_gu_rows_prepped(isa, jf, j.blob, ga, ua, j.nt, gp, up, r0, r1);
         else exl3_gu_rows_prepped(isa, jf, j.blob, ga, ua, j.nt, gp, up, r0, r1);
@@ -140,7 +141,7 @@ void ExpertPool::native_down_range(int e, int r0, int r1) {
         const Exl3Act* da[MAXT];
         for (int t = 0; t < j.nt; ++t) da[t] = &eb.d_act[t];
         if (fused_stq_) {
-            stq_down_rows_prepped_raw(isa, jf, j.blob, da, j.nt, j.out, r0, r1);
+            stq_down_rows_prepped_raw(isa, jf, j.blob, da, j.nt, j.out, r0, r1, stream_stq_);
             down_rows_done(e, r0, r1);
         } else if (stq_pair_supported(jf.d_type))
             stq_down_rows_prepped(isa, jf, j.blob, da, j.nt, j.out, r0, r1);

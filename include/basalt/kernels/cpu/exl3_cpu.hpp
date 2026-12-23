@@ -135,9 +135,10 @@ void stq_tile_codewords(const uint8_t* tile, int n, uint16_t cw[128]) noexcept;
 /// The reference: a pair-major trellis decoded to its inner matrix, out[r * n_in + k] (row r = output).
 void stq_dequant_inner(int type, const uint8_t* w, int n_in, int n_out, float* out);
 /// The PAIR1 rows: out[t][r] = inner_r . a[t] for rows [r0, r1), both multiples of 16; `w` is the pair-major trellis.
+/// `stream` hints that this aligned pair of bands is read once by a worker in a multi-expert batch.
 /// The activation must be prepared by stq_prep (`|qi| <= 16384`, `d = amax / 16384`). Bit-exact across scalar/AVX2/AVX-512/NEON.
 void stq_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out,
-              int r0, int r1);
+              int r0, int r1, bool stream = false);
 /// Gate, up and SwiGLU of one PAIR1 blob; the same contract as exl3_gu_rows.
 void stq_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt, float* const* ff,
                  int r0, int r1);
@@ -151,11 +152,11 @@ void stq_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob,
                            float* const* out, int r0, int r1);
 /// The gate (`up` false) or the up matrix of stq_gu_rows_prepped alone: the same rows and values.
 void stq_gu_rows_prepped_one(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* act, int nt,
-                             float* const* out, int r0, int r1, bool up);
+                             float* const* out, int r0, int r1, bool up, bool stream = false);
 /// stq_down_rows_prepped in two steps: the rows [r0, r1), both rounded up to 32, before the output's Hadamard; then,
 /// once all their rows are there, the finish of the 128-row output blocks [b0, b1).
 void stq_down_rows_prepped_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* d_act, int nt,
-                               float* const* out, int r0, int r1);
+                               float* const* out, int r0, int r1, bool stream = false);
 void stq_down_finish_blocks(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, int nt, float* const* out, int b0,
                             int b1);
 void stq_gu_finish_swiglu(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, int nt, float* const* g_buf,
@@ -213,7 +214,8 @@ void finish_neon(float* v, const uint8_t* svh_f16, int r0, int r1);
 void stq_rows_avx2(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0, int r1);
 void stq_rows_avx2_vnni(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0,
                         int r1);
-void stq_rows_avx512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0, int r1);
+void stq_rows_avx512(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0,
+                     int r1, bool stream);
 void stq_rows_neon(int n, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0, int r1);
 }  // namespace exl3_detail
 

@@ -147,6 +147,11 @@ For two- and three-row decode windows with STQ work on the CPU and resident peer
 the CPU starts before submission of the peer plan. A peer fetch or file read keeps peer-first
 submission. The weighted sum still waits for both results.
 
+When two or more STQ experts are assigned to the CPU and each has one token, the AVX-512
+pool processes one pair of 16-row bands per task. It prefetches the next block of weights
+with a non-temporal hint. An expert serving multiple tokens keeps the batch on the usual
+schedule. The row reductions and the 128-row completion checks are unchanged.
+
 ## Long prompts
 
 - Chunks are 16,384 tokens, halved down to 256 to fit memory.

@@ -142,7 +142,7 @@ void stq_rows_avx2(int, const uint8_t*, int, const Exl3Act* const*, int, float* 
 void stq_rows_avx2_vnni(int, const uint8_t*, int, const Exl3Act* const*, int, float* const*, int, int) {
     absent("stq_rows_avx2_vnni");
 }
-void stq_rows_avx512(int, const uint8_t*, int, const Exl3Act* const*, int, float* const*, int, int) {
+void stq_rows_avx512(int, const uint8_t*, int, const Exl3Act* const*, int, float* const*, int, int, bool) {
     absent("stq_rows_avx512");
 }
 }  // namespace exl3_detail

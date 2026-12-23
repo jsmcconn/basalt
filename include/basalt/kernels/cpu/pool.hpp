@@ -330,6 +330,7 @@ private:
     struct FusedBlocks;
     std::unique_ptr<FusedBlocks[]> fused_blocks_;
     bool fused_stq_ = false;
+    bool stream_stq_ = false;   ///< single-use, one-token STQ rows from multiple CPU experts
     static constexpr int kStqDownRows = 64;   ///< a fused_stq_ batch's down rows per part, before the short tail parts
     // split_by_groups: the groups, each worker's, each logical processor's (-1: none), and per group the head of its
     // task list (epoch << 32 | tasks << 16 | next index); the gate/up and down parts per expert in each list

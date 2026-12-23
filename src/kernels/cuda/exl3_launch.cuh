@@ -69,7 +69,9 @@ void launch_pair_v8_w(const dim3& grid, cudaStream_t s, const PairV8Args& a, boo
 void dispatch_pair_v8(const PairV8Args& a, bool low_rate, cudaStream_t s) {
     // Use the zero-spill band-pair cp.async kernel whenever the band-pair grid stays well-populated (>= 512 blocks).
     const int gy = a.total_groups > 65535 ? 65535 : a.total_groups;
-    const bool use_band_pair = (a.n_out % 32 == 0) && ((long long) a.n_mat * (a.n_out / 32) * gy >= 512);
+    // Three groups already fill 480 blocks on this down projection.
+    const int min_blocks = BASALT_CUDA_CC == 120 && a.n_mat == 1 && a.n_in == 2304 && a.n_out == 5120 ? 480 : 512;
+    const bool use_band_pair = (a.n_out % 32 == 0) && ((long long) a.n_mat * (a.n_out / 32) * gy >= min_blocks);
     const dim3 grid((unsigned) (a.n_mat * (a.n_out / (use_band_pair ? 32 : 16))), (unsigned) gy);
     const int nb = a.n_in / kHad;
     if (nb % 4 == 0) launch_pair_v8_w<4>(grid, s, a, use_band_pair, low_rate);

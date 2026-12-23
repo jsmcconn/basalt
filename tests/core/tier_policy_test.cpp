@@ -179,6 +179,15 @@ int main() {
     CHECK(pieces(7'300'000) == 7);
     CHECK(pieces(kPieceBytes) == 1);
     CHECK(pieces(kPieceBytes + 1) == 2);
+    {
+        constexpr uint64_t blob = 12 * kPieceBytes;
+        CHECK(rotation_gap_bytes(0, blob, 40) == 0);
+        CHECK(rotation_gap_bytes(17, blob, 40) == 17);
+        CHECK(rotation_gap_bytes(blob, blob, 40) == 3 * kPieceBytes);
+        CHECK(rotation_gap_bytes(4 * blob, blob, 24) == 6 * kPieceBytes);
+        CHECK(rotation_gap_bytes(blob + 1, blob, 2) == blob / 2 + 1);
+        CHECK(rotation_gap_bytes(blob, blob, 1) == blob);
+    }
 
     // victim choice: least recently used pinned expert, ties to the lowest id, unpinned and busy ones skipped
     int32_t idx[6] = {0, -1, 2, 3, -1, 5};

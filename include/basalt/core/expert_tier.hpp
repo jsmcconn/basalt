@@ -350,6 +350,8 @@ public:
     /// go out whole and land.
     void mark_gap(cudaStream_t main);
     void pump(int layer, int pieces);
+    /// After a decode sum, spread rotating exchanges over the remaining gaps in this window.
+    void pump_decode(int completed_layer, int pieces) { issue(-1, pieces, n_layers_ - completed_layer); }
     /// `layer`'s queued copies (promotions, second card moves) go out whole once `ev` (an event of any card) is reached:
     /// a model whose windows read the places from tables of their own, which keep the experts where they were until
     /// the copies land, issues them behind the layer's experts in the next window and lands them (settle) after it.
@@ -512,8 +514,8 @@ private:
     };
     /// Issues what is left of `layer`'s queued copies (>= 0), then up to `pieces` pieces of the others, oldest first:
     /// the main card's and the second card's.
-    void issue(int layer, int pieces);
-    void issue_peer(int layer, int pieces);
+    void issue(int layer, int pieces, int gaps = 0);
+    void issue_peer(int layer, int pieces, int gaps = 0);
     /// The copies queued for `layer` (or every layer) land: the experts take their places.
     void land(int layer);
     void land_all();

@@ -76,9 +76,13 @@ void check_rotation(basalt::core::ExpertTierSpec sp, float* h_rows, const std::v
                 CHECK(tp.lookup(l, incoming.data() + l, 1, lk, err));
                 CHECK(!lk.dev[0] && !lk.peer[0] && lk.host[0]);
                 tp.promote(l, lk);
-                tp.pump(-1, 3);
+                tp.mark_gap(nullptr);
+                tp.pump_decode(l, 3);
             }
         }
+        // Exercise a drain and a forced layer revisit with partially issued moves.
+        if (pass % 2 == 0) tp.pump(-1, core::ExpertTier::kAllPieces);
+        else for (int l = layers - 1; l >= 0; --l) tp.pump(l, 0);
         tp.settle();
         for (int l = 0; l < layers; ++l) {
             CHECK(tp.locate(l, incoming[l]).peer != nullptr);

@@ -316,7 +316,7 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
     if (peer && !peer->finish(nullptr, err)) return false;
     jw.raise();
     tier_->mark_gap(st);   // the promotions' copies start behind the sum, overlapping the next layer's attention/head
-    tier_->pump(-1, 2 + T);
+    tier_->pump_decode(tl, 2 + T);
     for (int r = 0; r < T * K; ++r) h_ids_[r] = kIdPending;
     sc_->ids_read = false;
     return overlap_ok;
@@ -607,7 +607,7 @@ bool KernelOps::routed_run(int il, const float* w, float* out, float* shared_out
     if (peer && !peer->finish(nullptr, err)) return false;
     jw.raise();
     tier_->mark_gap(st);
-    tier_->pump(-1, 3);
+    tier_->pump_decode(tl, 3);
     for (int k = 0; k < K; ++k) h_ids_[k] = kIdPending;
     sc_->ids_read = false;
     return overlap_ok;

@@ -718,29 +718,44 @@ void ExpertTier::mark_gap(cudaStream_t main) {
     gap_marked_ = left && cudaEventRecord(gap_ev_, main) == cudaSuccess;
 }
 
-void ExpertTier::issue_peer(int layer, int pieces) {
-    // One out and one in fit a single peer gap on the rotating tier. Leave both behind the
-    // layer sum, on the peer's refill stream, so later layers can run while they transfer.
-    const uint64_t P = rotate_peer_ ? fetch_scratch_max_blob_ : core::policy::kPieceBytes;
-    // the slot's bytes out first, then the incoming expert's in: the stream keeps the order
-    const auto piece = [&](PeerMove& m) {
+void ExpertTier::issue_peer(int layer, int pieces, int gaps) {
+    // Forced landings and the window drain finish partially submitted moves at full width.
+    const uint64_t whole = rotate_peer_ ? fetch_scratch_max_blob_ : core::policy::kPieceBytes;
+    uint64_t limit = whole, budget = UINT64_MAX;
+    if (rotate_peer_ && gaps > 0) {
+        uint64_t queued = 0;
+        for (const PeerMove& m : peer_moves_) queued += (m.out_bytes - m.out_off) + (m.in_bytes - m.in_off);
+        budget = core::policy::rotation_gap_bytes(queued, whole, gaps);
+        limit = std::min(whole, 4 * core::policy::kPieceBytes);
+    }
+    // The refill stream preserves outgoing-before-incoming order. Only publish the final mark.
+    const auto piece = [&](PeerMove& m, uint64_t cap) {
+        auto& peer = *peers_[(size_t) m.card];
         if (m.out_off < m.out_bytes) {
-            peers_[(size_t) m.card]->slot_out(m.slot, m.to, m.out_off, std::min(P, m.out_bytes - m.out_off));
-            m.out_off += P;
-            return;
+            const uint64_t n = std::min(cap, m.out_bytes - m.out_off);
+            peer.slot_out(m.slot, m.to, m.out_off, n);
+            m.out_off += n;
+            return n;
         }
-        peers_[(size_t) m.card]->slot_in(m.slot, m.from, m.in_off, std::min(P, m.in_bytes - m.in_off));
-        m.in_off += P;
-        if (m.in_off >= m.in_bytes) m.in_mark = peers_[(size_t) m.card]->mark_in();   // that card's own mark
+        const uint64_t n = std::min(cap, m.in_bytes - m.in_off);
+        peer.slot_in(m.slot, m.from, m.in_off, n);
+        m.in_off += n;
+        if (m.in_off == m.in_bytes) m.in_mark = peer.mark_in();
+        return n;
     };
     for (PeerMove& m : peer_moves_)
         if (m.layer == layer)
-            while (m.in_off < m.in_bytes) piece(m);
-    for (size_t i = 0; i < peer_moves_.size() && pieces > 0; ++i)
-        for (PeerMove& m = peer_moves_[i]; m.in_off < m.in_bytes && pieces > 0; --pieces) piece(m);
+            while (m.in_off < m.in_bytes) piece(m, whole);
+    for (PeerMove& m : peer_moves_) {
+        while (m.in_off < m.in_bytes && pieces > 0 && budget > 0) {
+            budget -= piece(m, std::min(limit, budget));
+            --pieces;
+        }
+        if (!pieces || !budget) break;
+    }
 }
 
-void ExpertTier::issue(int layer, int pieces) {
+void ExpertTier::issue(int layer, int pieces, int gaps) {
     if (gap_marked_) {
         cudaStreamWaitEvent(copy_stream_, gap_ev_, 0);
         cudaStreamWaitEvent(out_stream_, gap_ev_, 0);
@@ -753,7 +768,7 @@ void ExpertTier::issue(int layer, int pieces) {
     }
     gap_marked_ = false;
     // the second card's own bus: what one head leaves it (the rest at the window's end)
-    if (!peer_moves_.empty()) issue_peer(layer, pieces == kAllPieces ? pieces : std::min(pieces, core::policy::kPeerGapPieces));
+    if (!peer_moves_.empty()) issue_peer(layer, pieces == kAllPieces ? pieces : std::min(pieces, core::policy::kPeerGapPieces), gaps);
     if (queue_.empty()) return;
     const uint64_t P = core::policy::kPieceBytes;
     // A copy engine takes copies in the order they were queued, whatever their stream: a copy queued later (a layer's

@@ -16,6 +16,14 @@ constexpr uint64_t kPeerMoveAge = 1280;         // lookups (~32 windows) the sec
 constexpr int kPromoteUses = 12;                // CPU uses that earn a VRAM slot when the RAM tier caches the file
 constexpr int kUseHalfLife = 128;               // tokens after which those counts halve
 
+/// A quiet gap carries roughly a quarter of a blob. Raise the budget as more bytes
+/// queue up or the window drain approaches. The caller also bounds the number of copies.
+inline uint64_t rotation_gap_bytes(uint64_t queued, uint64_t blob, int gaps) {
+    const uint64_t horizon = (uint64_t) std::clamp(gaps, 1, 8);
+    const uint64_t base = std::min(3 * kPieceBytes, (blob + 3) / 4);
+    return std::min(queued, std::max(base, (queued + horizon - 1) / horizon));
+}
+
 /// One more CPU use of an expert: true, and the count starts over, when it reaches `threshold` (1: every use admits).
 inline bool count_use(uint16_t& uses, int threshold = kPromoteUses) {
     if (++uses < threshold) return false;

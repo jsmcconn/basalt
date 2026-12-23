@@ -416,12 +416,16 @@ int main() {
         // LOW_RATE at 1024x384 (nb = 8 -> NWARP=4, nb = 3 -> NWARP=8)
         {"low-rate 1024x384 NWARP=4/8", 1024, 384, all_low, all_low_rot,
          {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 6, 2, 7, 3, 8, 4, 5, 1, 2, 6, 8, 3, 5}, false, true},
+        // At three groups only the down projection has enough blocks for paired bands.
+        {"three-group low-rate down", 5120, 2304, {36, 38, 40}, {38, 38, 42}, {1, 2, 4}, false, false},
+        {"three-group mixed down", 5120, 2304, {36, 46, 48}, {38, 48, 50}, {4, 2, 1}, false, false},
     };
 
     int failures = 0;
     for (size_t i = 0; i < cases.size(); ++i) failures += run_case(cases[i], 100u + (uint32_t) i, s);
     failures += check_double_and_invariance("low-rate n36/n38 5120x2304", 36, 38, 200u, s);
     failures += check_double_and_invariance("full n48/n56 5120x2304", 48, 56, 201u, s);
+    failures += check_double_and_invariance("full n48/n50 5120x2304", 48, 50, 202u, s);
     CK(cudaStreamDestroy(s));
     std::printf("%s\n", failures ? "FAILED" : "PASS");
     return failures ? 1 : 0;

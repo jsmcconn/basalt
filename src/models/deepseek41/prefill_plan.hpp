@@ -113,6 +113,11 @@ struct EarlyExperts {
     }
 };
 
+// A wider solo grid amortizes STQ expert staging. The workspace fit can still halve the inner chunk.
+inline int solo_rows(bool stq, bool peer, size_t cards) {
+    return stq && peer && cards == 2 ? kMaxChunk : kHomeChunk;
+}
+
 /// The model sizes the prompt workspaces depend on.
 struct Dims {
     int64_t n_embd = 0, n_used = 0, n_expert = 0, n_ff_exp = 0;

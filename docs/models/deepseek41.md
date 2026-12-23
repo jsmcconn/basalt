@@ -235,7 +235,10 @@ One request runs at a time unless `--max-running N` asks for up to 64 slots, on 
 rings, compressor state, logits and drafter rows are one region of the card's KV pool, mapped with its first position, and its
 compressed caches come from the same pool as the conversation grows; the expert tier is sized beside one conversation of the whole
 context, as with one slot. A slot's prompt reads in 4,096-token chunks of the canonical grid with the other slots' windows between
-them ([continuous batching](../architecture/continuous.md#experts-in-ram)). With experts in RAM a batch's rows reach other experts
+them ([continuous batching](../architecture/continuous.md#experts-in-ram)). With no other slot decoding, a cached prompt
+uses an 8,192-token grid, or 16,384 for STQ experts on two cards in peer mode. This reduces repeated expert transfers but
+can make a newly arrived request wait longer for the next yield. Checkpoints can shorten a read and the workspace planner
+can split it into smaller chunks. With experts in RAM a batch's rows reach other experts
 than one slot's window, so a request's tokens are not the same alone and batched.
 
 ## Lossy flags

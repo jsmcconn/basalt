@@ -142,6 +142,17 @@ int main() {
     CHECK(fixed_bytes(d, 1024) < fixed_bytes(d, 4096));
 
     constexpr int kLong = 1 << 20;   // tokens of a prompt longer than any chunk
+    {
+        CHECK(solo_rows(true, true, 2) == 16384);
+        CHECK(solo_rows(false, true, 2) == 8192 && solo_rows(true, false, 2) == 8192);
+        CHECK(solo_rows(true, true, 1) == 8192 && solo_rows(true, true, 3) == 8192);
+        CHECK(kGridChunk == 4096 && kHomeChunk == 8192);
+        Dims stq = d;
+        stq.stq_dq_bytes = 256ull << 20;
+        const uint64_t need = chunk_bytes(stq, 16384, kLong) + kMargin;
+        CHECK(plan_chunk(stq, need, kMargin, kLong).chunk == 16384);
+        CHECK(plan_chunk(stq, need - 1, kMargin, kLong).chunk == kHomeChunk);
+    }
     // plenty of memory: the full chunk
     Fit f = plan_chunk(d, 24 * GiB, kMargin, kLong);
     CHECK(f.chunk == kMaxChunk && f.error.empty());

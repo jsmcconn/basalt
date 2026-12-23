@@ -113,7 +113,7 @@ using namespace session_detail;
 
 class Session final : public model::BatchSession {
 public:
-    explicit Session(DsModel& m) : m_(m), g_(m.geo()) {}
+    explicit Session(DsModel& m) : m_(m), g_(m.geo()), solo_rows_(m.solo_prefill_rows()) {}
     // session.cpp
     ~Session() override;
     void free_card(int c);
@@ -209,10 +209,9 @@ public:
     std::vector<CardKv> kv_unmapped_by_card() const override;
     // A slot's prompt reads in chunks of the canonical grid. The prompt path shares the expert tier, the CPU pool and the
     // second cards' shares with the windows, so every chunk reads on the serving thread and the windows run between chunks.
-    // While no other slot is decoding, keep the wider kHomeChunk grid (8192) so solo reads on slots >= 1 do not stream
-    // RAM experts twice as often while still honouring BYIELD boundaries.
+    // Alone, stream RAM experts less often while keeping a grid for BYIELD and prompt checkpoints.
     int prefill_window_rows() const override { return prefillp::kGridChunk; }
-    int prefill_alone_rows() const override { return prefillp::kHomeChunk; }
+    int prefill_alone_rows() const override { return solo_rows_; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
 
     // ---- batch windows (docs/architecture/batching.md): several sessions' windows in one pass through the weights, on this
@@ -387,6 +386,7 @@ private:
 
     DsModel& m_;
     const Geometry& g_;
+    const int solo_rows_;
     std::vector<cudaGraphExec_t> head_g_, tail_g_;
     core::ExpertTier* lossy_ = nullptr;   ///< in a decode window with --route-tail-skip / --route-prior on: the tier
     static constexpr int kHistoryCap = 4096;

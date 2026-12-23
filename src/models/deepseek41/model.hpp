@@ -167,6 +167,8 @@ public:
     int drafter_card() const { return cut_ > 0 ? drafter_card_ : 0; }
     /// The sizes the prompt path's workspaces depend on.
     prefillp::Dims prompt_dims() const;
+    /// Distance between yield points while no other slot decodes.
+    int solo_prefill_rows() const;
     /// Device bytes of the compressed caches of a full context.
     uint64_t context_bytes() const;
     /// Device bytes of card `card`'s compressed caches of a full context (its kv-source layers only).

@@ -355,6 +355,16 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     return s;
 }
 
+int DsModel::solo_prefill_rows() const {
+    using kernels::cpu::stq_pair_supported;
+    const bool stq = std::any_of(pack_.experts.begin(), pack_.experts.end(), [](const ExpertLayer& e) {
+        return stq_pair_supported(e.gu_type) || stq_pair_supported(e.d_type) ||
+               std::any_of(e.expert_gu_type.begin(), e.expert_gu_type.end(), stq_pair_supported) ||
+               std::any_of(e.expert_d_type.begin(), e.expert_d_type.end(), stq_pair_supported);
+    });
+    return prefillp::solo_rows(stq, gpus_.mode == program::GpuMode::Peer && !gpus_.diag_same, gpus_.cards.size());
+}
+
 prefillp::Dims DsModel::prompt_dims() const {
     const Geometry& g = pack_.geo;
     prefillp::Dims d;

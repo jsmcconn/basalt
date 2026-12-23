@@ -118,6 +118,15 @@ void prompt_windows() {
               "alone grid has zero lookahead on the final chunk");
     }
     {
+        // A checkpoint leaves a partial solo chunk. Give way there, then resume on the solo grid once decoding ends.
+        const PromptGridSlice a = plan_prompt_grid(8191, 49153, true, false, 4096, 16384, kInf);
+        check(a.end == 16384 && a.next_n == 16384, "solo read from a restored prefix reaches the wide grid");
+        const PromptGridSlice b = plan_prompt_grid(a.end, 49153, true, true, 4096, 16384, kInf);
+        check(b.end == 20480 && b.between && b.next_n == 0, "decoding narrows the grid after a yield");
+        const PromptGridSlice c = plan_prompt_grid(b.end, 49153, true, false, 4096, 16384, kInf);
+        check(c.end == 32768 && c.next_n == 16384 && !c.between, "solo read realigns after decoding ends");
+    }
+    {
         // Active decoding slot: drops back to window_rows (4096) with between=true and suppresses discarded lookahead.
         const PromptGridSlice b = plan_prompt_grid(8192, 25000, true, true, 4096, 8192, kInf);
         check(b.grid == 4096 && b.end == 12288 && b.between && !b.beside && b.next_n == 0,

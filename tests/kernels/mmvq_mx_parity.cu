@@ -229,7 +229,7 @@ void native_case(const Matrix& m, int max_cols, bool bench, uint64_t frozen = 0)
         std::snprintf(what, sizeof what, "%s [%d x %d]: frozen single-column output", tn, n_out, n_in);
         check(hash == frozen, what);
         // A dependent product may prefetch weights but must wait for fresh activations.
-        for (int cols : {1, 4}) {
+        for (int cols : {1, 2, 3, 4}) {
             if (cols > max_cols) continue;
             ck(cudaMemsetAsync(d_q, 0, qrow * cols, s), "clear input");
             const basalt::kernels::PdlScope scope(true, true);
@@ -938,8 +938,10 @@ int main(int argc, char** argv) {
     native_case(make_matrix(46, 3072, 6144, 22), 9, false);
     native_case(make_matrix(46, 3072, 12288, 20), 9, false, 0x4e87363ef64baf9dULL);
     ext_parity_cases();
-    native_case(make_matrix(46, 1280, 5120, 1), 40, bench);
-    native_case(make_matrix(46, 512, 5120, 2), 17, bench);
+    // The two- and three-column query and KV products must match the original single-column results.
+    native_case(make_matrix(46, 1280, 5120, 1), 40, bench, 0x33819f88f60c4e17ULL);
+    native_case(make_matrix(46, 512, 5120, 2), 17, bench, 0x81febe669d7d3351ULL);
+    native_case(make_matrix(46, 32768, 1280, 5), 8, bench, 0x1a28116ea5ec9286ULL);
     native_case(make_matrix(46, 5120, 2304, 11), 17, bench);     // 16-warp single-wave path with non-multiple-of-16 nb tail
     native_case(make_matrix(46, 6144, 5120, 12), 17, false);     // 16-warp multi-wave long-K path (nb >= 160)
     native_case(make_matrix(46, 4096, 1280, 3), 17, bench);
@@ -958,7 +960,6 @@ int main(int argc, char** argv) {
     grouped_case(3, 64, 256, 40, false);
     grouped_case(8, 1024, 4096, 33, bench);
     if (bench) {
-        native_case(make_matrix(46, 32768, 1280, 5), 1, true);
         native_case(make_matrix(46, 5120, 8192, 6), 1, true);
         native_case(make_matrix(46, 25600, 6144, 13), 1, true);  // multi-wave long-K (engram_kv shape)
         native_case(make_matrix(30, 129280, 5120, 7), 1, true);   // the output head

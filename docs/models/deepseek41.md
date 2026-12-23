@@ -152,6 +152,11 @@ pool processes one pair of 16-row bands per task. It prefetches the next block o
 with a non-temporal hint. An expert serving multiple tokens keeps the batch on the usual
 schedule. The row reductions and the 128-row completion checks are unchanged.
 
+On discrete sm_120 GPUs, two- and three-column MXFP8 query expansion uses 16 warps per
+block and plain read-only weight loads. The query and KV input projections use eight rows
+per block when the grid fits in one wave. Both paths specialize the input width and keep
+the same FP32 accumulation order.
+
 ## Long prompts
 
 - Chunks are 16,384 tokens, halved down to 256 to fit memory.

@@ -54,17 +54,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("engine")
     ap.add_argument("model")
-    ap.add_argument("--grid", type=int, choices=(4096, 8192), default=8192, help="expected solo admission grid size")
+    ap.add_argument("--grid", type=int, choices=(4096, 8192, 16384), default=8192, help="expected solo admission grid size")
     args, extra = ap.parse_known_args()
     if extra and extra[0] == "--":
         extra = extra[1:]
-    prompt = [5] * 4096 + [9, 12] + [6] * 28672 + [9, 13, 5]
+    rows = max(32768, 4 * args.grid)
+    prompt = [5] * 4096 + [9, 12] + [6] * (rows - 4096) + [9, 13, 5]
     short = [10] * 200 + [9, 13, 5]
     with tempfile.TemporaryDirectory(prefix="deepseek_admission_") as tmp:
         log = Path(tmp) / "engine.log"
         eng = Engine([args.engine, "--model", args.model, "--serve", "--max-running", "2",
                       "--prompt-cache", "4", "--prompt-cache-root", "2048", "--turn-token", "9",
-                      "--max-context", "40000", "--spec", "0", "--no-prompt-skip", *extra], log)
+                      "--max-context", str(rows + 7232), "--spec", "0", "--no-prompt-skip", *extra], log)
         try:
             solo(eng, 0, short)
             eng.send("BGEN 1 8 temperature=0 " + ",".join(map(str, prompt)))

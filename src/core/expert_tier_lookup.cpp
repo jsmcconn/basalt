@@ -865,6 +865,8 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
     // Single-miss PCIe fetches in short windows (m == 1, T <= 3) stream through non-evicting fetch_scratch
     // on cold first misses so they offload the CPU without evicting warm VRAM slots; repeat misses still admit.
     const bool single_miss_scratch = use_scratch && np == 1 && nf == 0 && win_tok < 4;
+    // Keep fetch ordering and the peer's own exchange policy independent of main-cache admission.
+    const bool guard_main = use_scratch && !protect_lru && core::policy::selective_main_fetch(rotate_peer_, win_tok, np);
     int left = core::policy::adaptive_bus_count(np, nf, bus_share_[regime].load(std::memory_order_relaxed));
     // A layer that sends every pinned miss over the bus pairs no CPU batch with it, so finish_cpu learns nothing and the
     // share freezes. Every 32nd such layer keeps its smallest miss on the CPU (near-zero overhead) to re-probe the split.
@@ -935,7 +937,8 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
         if (far > 0 && pc->scratch_fits(e_bytes)) {
             // A peer scratch fetch may earn a persistent place on that same card. Do not also
             // claim a main slot for it. The scratch copy is live until the layer completes.
-            if (admit && !(rotate_peer_ && move_to_peer(layer, lk.experts[i], lk.host[i]))) {
+            if (admit && !(rotate_peer_ && move_to_peer(layer, lk.experts[i], lk.host[i])) &&
+                (!guard_main || earns_slot(i))) {
                 const int32_t slot = claim(layer, lk.experts[i], lk.host[i], copy_stream_, false, false, /*later=*/true);
                 if (slot < 0 && !use_scratch) continue;
             }
@@ -945,7 +948,8 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
             ++far_started;
         } else {
             int32_t slot = -1;
-            if (admit) slot = claim(layer, lk.experts[i], lk.host[i], fetch_stream_, false, /*whole=*/true);
+            if (admit && (!guard_main || earns_slot(i)))
+                slot = claim(layer, lk.experts[i], lk.host[i], fetch_stream_, false, /*whole=*/true);
             if (slot >= 0) {
                 lk.dev[i] = slot_ptr(slot);
                 lk.host[i] = nullptr;

@@ -448,6 +448,12 @@ inline int bus_count(int pinned, int file) {
 /// Scratch slots on a second card for the misses its own link fetches: the most a layer sends it.
 constexpr int kPeerFetchSlots = 8;
 
+/// On a rotating tier, protect warm main-card copies even in short multi-miss verification windows.
+/// A one-off fetch can still run in scratch. The single-miss and wide-window policies are separate.
+inline bool selective_main_fetch(bool rotating, int rows, int pinned_misses) {
+    return rotating && (rows == 2 || rows == 3) && pinned_misses >= 2;
+}
+
 /// Splits `bus` PCIe-fetched misses between the main card's link (`link0`) and the peer card's link (`link1`),
 /// weighted by their measured PCIe link rates. On symmetric links (`link0 == link1`), equals `bus / 2` for `bus >= 2`;
 /// on asymmetric links (e.g., PCIe 5.0 x16 + PCIe 4.0 x4), keeps proportionally more misses on the faster link so the

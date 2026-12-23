@@ -19,6 +19,11 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
+    for (int rows = 1; rows <= 8; ++rows) {
+        CHECK(!selective_main_fetch(false, rows, 4));
+        CHECK(!selective_main_fetch(true, rows, 1));
+        CHECK(selective_main_fetch(true, rows, 2) == (rows == 2 || rows == 3));
+    }
     // admission window: only a repeat inside the window counts, the first miss never does
     CHECK(!repeat_miss(0, 100, kPromoteWindow));
     CHECK(repeat_miss(10 + 1, 10 + kPromoteWindow, kPromoteWindow));

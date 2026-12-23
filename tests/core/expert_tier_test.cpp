@@ -29,6 +29,8 @@ static int g_fail = 0;
         }                                                                     \
     } while (0)
 
+#include "expert_tier_rotation.hpp"
+
 namespace {
 
 constexpr int kLayers = 3, kExperts = 48, kSlots = 8, kDim = 256, kQ4K = 12;
@@ -891,6 +893,7 @@ int main() {
                                 sp.name = expect_compact ? "test-v8-peer-compact" : "test-v8-peer-spill";
                                 sp.diag_tier_ram = diag_ram;
                                 sp.diag_tier_vram = 8;
+                                sp.peer_rotation = {64, 3, 18};
                                 sp.layer_weights.clear();
                                 sp.lend_segment = 0;
                                 sp.peer_reserve_mib = tight_reserve;
@@ -935,6 +938,8 @@ int main() {
                             int compact_h = 0, spill_h = 0;
                             run_peer_case(kExperts, /*expect_compact=*/true, compact_h);
                             run_peer_case(2, /*expect_compact=*/false, spill_h);
+                            check_rotation(s3, h_rows, v3_data, f1_mib, false);
+                            check_rotation(s3, h_rows, v3_data, f1_mib, true);
                             CHECK(compact_h > spill_h);
                             std::printf("expert_tier_test: v8 peer compact ok (compact=%d > spill_uniform=%d homes/layer)\n",
                                         compact_h, spill_h);

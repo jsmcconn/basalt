@@ -129,8 +129,8 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
         for (int l = 0; l < n_layers_; ++l) {
             // When all RAM-homed experts of a v8 layer stay pinned in RAM with zero file spill, or the RAM tier also holds the
             // lead copies (layers differ in how many they hold, so one slab size would over-allocate), pack them
-            // contiguously at their exact sizes (0 spare needed, saving ~35-45% RAM).
-            // With homes_.main > 0, spare_[l] = -1 keeps GPU homes pinned while ext_ copies remain dynamic LRU.
+            // contiguously at their exact sizes, appending any per-width peer exchange buffers.
+            // With homes_.main > 0, spare_[l] = -1 keeps main homes pinned while ext_ copies remain dynamic LRU.
             if ((has_per_expert(l) || lead_on_) && homes_.file == 0) {
                 ram_compact_[(size_t) l] = 1;
                 spare_[(size_t) l] = -1;
@@ -140,6 +140,12 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                     if (ram_idx_[idx] >= 0) {
                         ram_compact_off_[idx] = off;
                         off += blob_bytes_at(l, e);
+                    }
+                }
+                if (rotate_peer_) {
+                    for (auto& w : exchanges_[(size_t) l].spares) {
+                        w.offset = off;
+                        off += w.bytes;
                     }
                 }
                 ram_compact_span_[(size_t) l] = off;

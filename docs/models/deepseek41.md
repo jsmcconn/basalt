@@ -138,6 +138,11 @@ modes it runs.
   0.2805 against 0.2794); the same text with the tier frozen.
 - **STQ (`v8`) packs:** supported on single GPU, two-GPU `split`, and multi-GPU `peer` (including `-DPEER_ADA=ON` for sm_89 and `-DPEER_AMPERE=ON` for sm_86 / sm_80 peer cards). When host RAM holds the remaining experts with zero file spill, peer slots pack to each expert's exact 256-byte-aligned blob size; prompts >= 64 tokens split peer-homed and rate-balanced RAM experts across the cards in parallel (`StqPeerPrefill`), falling back to single-card staging if peer VRAM is tight.
 
+On a discrete two-card STQ peer run, frequently used RAM experts can replace cold peer experts
+of exactly the same byte size. This needs zero file spill and space for one RAM exchange buffer
+per layer and peer width. Otherwise the compact peer placement stays fixed. The main card keeps
+its permanent experts. These exchanges do not change which experts the router selects.
+
 ## Long prompts
 
 - Chunks are 16,384 tokens, halved down to 256 to fit memory.

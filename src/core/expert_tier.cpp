@@ -2,6 +2,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/log.hpp"
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/core/ram_load.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 
@@ -427,7 +428,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
             homes_ = core::policy::plan_homes(n_expert_, main_homes, peer_slots, ram_slots, ram_cap);
         }
     }
-    // Compact v8 peer slots require pinned peer homes (no move_to_peer swaps), so fall back to max_blob capacity
+    // Use max_blob capacity instead of compact slots
     // whenever experts spill to the file.
     if (homes_.file > 0 && any_per_expert && !peers_.empty() && peer_slots > uniform_peer_slots) {
         peer_slots = uniform_peer_slots;
@@ -511,11 +512,53 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
         }
     }
     if (split_.on() && split_.total() != homes_.peer) split_ = core::policy::split_trim(split_, homes_.peer);
+    // Each compact layer needs one exchange buffer per resident width. Plan it only
+    // after placement has settled, including the same per-layer padding as the loader.
+    const auto& rotation = s_.peer_rotation;
+    if (peer_compact_ && peers_.size() == 1 && homes_.peer > 0 && homes_.ram > 0 && !homes_.file &&
+        !unified && rotation.half_life > 0 && rotation.min_lead > 0 && rotation.protect_windows >= 0 &&
+        s_.victim_half_life > 0 && !s_.diag_tier_frozen) {
+        exchanges_.resize((size_t) n_layers_);
+        const uint64_t room = core::ram_tier_room(usable, plan_extra + tier_extra, true);
+        const uint64_t limit = s_.resident_budget ? std::min(room, s_.resident_budget) : room;
+        uint64_t total = 0, spares = 0;
+        bool fits = true;
+        for (int l = 0; l < n_layers_; ++l) {
+            if (!has_per_expert(l)) { fits = false; break; }
+            auto& widths = exchanges_[(size_t) l].spares;
+            uint64_t span = 0;
+            for (int r = 0; r < n_expert_; ++r) {
+                const auto place = core::policy::place_of_rank(homes_, (int) base_n(l), r);
+                const uint64_t bytes = blob_bytes_at(l, ranked(l, r));
+                if (place == core::policy::Place::Ram) span += bytes;
+                if (place == core::policy::Place::Peer &&
+                    std::none_of(widths.begin(), widths.end(), [bytes](const auto& w) { return w.bytes == bytes; })) {
+                    widths.push_back({bytes, 0});
+                    span += bytes;
+                    spares += bytes;
+                }
+            }
+            total += core::ram_padded(span);
+            if (total > limit) { fits = false; break; }
+        }
+        if (fits) {
+            rotate_peer_ = true;
+            est_ram_bytes = total;
+            reads.planned_ram_bytes = planned_before + total;
+            ram_floor = platform::effective_ram_reserve(hm, ram_reserve, true) + plan_extra + tier_extra +
+                        core::pin_tracking_bytes(total);
+            basalt::log::info(s_.area.c_str(), "peer rotation: %d rows, lead %d, protect %d windows, %llu MiB RAM spares",
+                              rotation.half_life, rotation.min_lead, rotation.protect_windows,
+                              (unsigned long long) (spares >> 20));
+        } else {
+            exchanges_.clear();
+        }
+    }
     if (!peers_.empty()) peer_set_homes(homes_.peer);
     ram_places_ = 0;
     lead_on_ = false;
     ram_home_.clear();
-    if (s_.lead_copies && homes_.main == 0 && !peers_.empty() && homes_.file == 0 && homes_.ram > 0 && ram_cap > homes_.ram) {
+    if (!rotate_peer_ && s_.lead_copies && homes_.main == 0 && !peers_.empty() && homes_.file == 0 && homes_.ram > 0 && ram_cap > homes_.ram) {
         // Copies-only beside a second card: the card's copy slots past the RAM head would stay empty (a copy is made from
         // RAM), so load_ram() also holds the hottest experts the second card homes, as many as the free RAM this start saw
         // has room for beside the tier's own (a busy machine takes fewer, never fails the start). Such a RAM tier is packed

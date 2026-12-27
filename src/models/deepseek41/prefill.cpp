@@ -29,6 +29,7 @@
 #include "models/deepseek41/model.hpp"
 #include "models/deepseek41/ops.hpp"
 #include "models/deepseek41/prefill_internal.hpp"
+#include "models/deepseek41/prompt_embedding.hpp"
 #include "models/deepseek41/stq_peer_prefill.hpp"
 #include "basalt/core/expert_tier.hpp"
 
@@ -676,24 +677,6 @@ private:
             }
         } rollback{hist, hist_before, false};
 
-        // cur is free until the first layer. Upload each row once and expand it into x on the same stream.
-        {
-            core::OnDevice here(dev_[0]);
-            const int rows = prefillp::kEmbedRows;
-            float* const emb = host_->embed.data();
-            for (int t0 = 0; t0 < T; t0 += rows) {
-                const int nt = std::min(rows, T - t0);
-                for (int i = 0; i < nt; ++i) {
-                    const int t = t0 + i;
-                    float* row = emb + (size_t) i * n;
-                    if (embd) std::copy(embd + (size_t) t * n, embd + (size_t) (t + 1) * n, row);
-                    else if (!m_.embedding_row(tokens[t], row, err)) return fail(err);
-                }
-                DS_CUDA(cudaMemcpyAsync(cd_[0].cur, emb, (size_t) nt * n * sizeof(float), cudaMemcpyHostToDevice, st_[0]));
-                broadcast_streams(cd_[0].cur, cd_[0].x + (size_t) t0 * kHcMult * n, nt, (int) n, st_[0]);
-                DS_CUDA(cudaStreamSynchronize(st_[0]));
-            }
-        }
         hist.insert(hist.end(), tokens, tokens + T);
 
         // Engram rows for every Engram layer: this chunk's were requested a chunk ago, so their SSD reads overlapped it
@@ -716,6 +699,27 @@ private:
                 issue_reads(cur, ahead_, tokens, T, pos0, hist);
             }
             if (next && next_T > 0) issue_reads(ahead_, cur, next, next_T, pos0 + T, hist);
+        }
+
+        // Overlap token-table reads and upload with the pending Engram reads.
+        {
+            core::OnDevice here(dev_[0]);
+            const int rows = prefillp::kEmbedRows;
+            float* const emb = host_->embed.data();
+            for (int t0 = 0; t0 < T; t0 += rows) {
+                const int nt = std::min(rows, T - t0);
+                if (embd) {
+                    std::copy_n(embd + (size_t) t0 * n, (size_t) nt * n, emb);
+                } else {
+                    auto read = [&](int i, std::string& why) {
+                        return m_.embedding_row(tokens[t0 + i], emb + (size_t) i * n, why);
+                    };
+                    if (!prefillp::read_embeddings(nt, read, err)) return fail(err);
+                }
+                DS_CUDA(cudaMemcpyAsync(cd_[0].cur, emb, (size_t) nt * n * sizeof(float), cudaMemcpyHostToDevice, st_[0]));
+                broadcast_streams(cd_[0].cur, cd_[0].x + (size_t) t0 * kHcMult * n, nt, (int) n, st_[0]);
+                DS_CUDA(cudaStreamSynchronize(st_[0]));
+            }
         }
 
         // rows before `cut` stop at layer yl's compressor; with every row before it the chunk ends there

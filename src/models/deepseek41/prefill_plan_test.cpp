@@ -1,7 +1,11 @@
 // src/models/deepseek41/prefill_plan_test.cpp - the prompt chunk choice and the cache give-back rule (host only).
 #include "models/deepseek41/prefill_plan.hpp"
 
+#include "models/deepseek41/prompt_embedding.hpp"
+
+#include <atomic>
 #include <cstdio>
+#include <stdexcept>
 
 using namespace basalt::models::deepseek41::prefillp;
 
@@ -93,7 +97,37 @@ static void early_experts() {
     CHECK(EarlyExperts::window(10, -1) == 10u);
 }
 
+static void prompt_embeddings() {
+    std::string err;
+    for (int n : {0, 1, 31, 63, 64, 95, 129, 255, 256, 511, kEmbedRows}) {
+        std::atomic<int> hits[kEmbedRows]{};
+        auto read = [&](int i, std::string&) {
+            if (i < 0 || i >= n) return false;
+            ++hits[i];
+            return true;
+        };
+        CHECK(read_embeddings(n, read, err));
+        for (int i = 0; i < kEmbedRows; ++i) CHECK(hits[i] == (i < n));
+    }
+    auto fail = [](int i, std::string& why) {
+        if (i != 130 && i != 451) return true;
+        why = std::to_string(i);
+        return false;
+    };
+    CHECK(!read_embeddings(kEmbedRows, fail, err) && err == "130");
+    try {
+        read_embeddings(kEmbedRows, [](int i, std::string&) {
+            if (i == 511) throw std::runtime_error("read error");
+            return true;
+        }, err);
+        CHECK(false);
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()) == "read error");
+    }
+}
+
 int main() {
+    prompt_embeddings();
     early_experts();
     constexpr uint64_t GiB = 1ull << 30;
     // Unaligned mixed-size experts must neither read outside the pack section nor

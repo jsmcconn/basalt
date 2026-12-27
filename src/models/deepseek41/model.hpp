@@ -174,8 +174,11 @@ public:
     int device() const { return device_; }
     /// The cards the run splits its layers over: 1, or 2 with gpu-mode split.
     int cards() const { return cut_ > 0 ? 2 : 1; }
-    /// True only on a single-GPU non-split, non-peer run.
-    bool single_gpu() const { return cut_ == 0 && gpus_.mode == program::GpuMode::One && gpus_.cards.size() <= 1; }
+    /// The peer owns experts only. All attention rows and both slot streams stay on the dense card.
+    bool single_kv_device() const {
+        return cut_ == 0 && ((gpus_.mode == program::GpuMode::One && gpus_.cards.size() <= 1) ||
+                            (gpus_.mode == program::GpuMode::Peer && gpus_.cards.size() == 2 && !gpus_.diag_same));
+    }
     /// The card that runs layer `l` and owns its caches (0 with one card).
     int card_of(int l) const { return cut_ > 0 && l >= cut_ ? 1 : 0; }
     /// The CUDA device card `card` runs on (the main device with one card, and with --diag-gpu-same for both).

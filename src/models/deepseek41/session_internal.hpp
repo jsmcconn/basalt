@@ -194,7 +194,7 @@ public:
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     std::string info_words() const override;
     size_t cells_bytes(int64_t positions) const override;
-    bool copies_cells() const override { return m_.single_gpu() && m_.sessions() > 1; }
+    bool copies_cells() const override { return m_.single_kv_device() && m_.sessions() > 1; }
     bool can_copy_cells_from(const model::ModelSession& from, int64_t positions) const override;
     model::Result copy_cells_from(model::ModelSession& from, int64_t positions) override;
     void cells_restored(int64_t positions);

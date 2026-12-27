@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""GPU regression for DeepSeek slot-to-slot prefix copies. Pass ENGINE MODEL.basalt [ENGINE ARGS...]."""
+"""GPU regression for DeepSeek slot-to-slot prefix copies. Pass ENGINE MODEL.basalt [ENGINE ARGS...].
+
+Exercise both a single device and --gpu 0,1 --gpu-mode peer. With an expert peer, the KV copy
+must still take place on the dense device. Layer splits are ineligible.
+"""
 import sys
 import tempfile
 from pathlib import Path

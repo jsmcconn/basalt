@@ -321,6 +321,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     }
     // Keep frequently routed STQ experts on both cards. Exchanges require equal storage widths.
     if (has_stq_layer) s.peer_rotation = {64, 3, 18};
+    s.keep_prompt_copies = has_stq_layer && s.gpus.mode == program::GpuMode::Peer && s.gpus.cards.size() == 2;
     if (has_stq_layer && s.share_max_tokens > 0) {
         StqPeerPrefill::Dims sp;
         sp.n_embd = g.n_embd;

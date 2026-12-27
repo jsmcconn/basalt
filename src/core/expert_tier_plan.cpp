@@ -303,18 +303,35 @@ bool ExpertTier::restore(bool ranked_too) {
     return finish_bulk();
 }
 
-void ExpertTier::shrink() {
+void ExpertTier::shrink() { shrink_ext(0); }
+
+void ExpertTier::shrink_ext(int64_t keep_bytes) {
+    if (!prompt_slots_.empty()) {
+        prompt_slots_.clear();
+        ext_.close();
+    }
     if (ext_per_layer_ == 0) return;
     settle();
     const int64_t nb = base_slots();
     for (int l = 0; l < n_layers_; ++l) recall(l, nb + (int64_t) l * ext_per_layer_, ext_per_layer_);
+    int64_t kept = 0;
+    if (keep_bytes > 0 && !tier_failed_) {
+        std::string err;
+        if (keep_bytes >= ext_.mapped_bytes()) kept = ext_.slots();
+        else if (ext_.shrink(keep_bytes, err)) kept = ext_.slots_within(ext_.mapped_bytes() - ExpertCache::kReadPast);
+        if (kept) prompt_slots_.assign(res_.size(), -1);
+    }
     for (int64_t s = nb; s < (int64_t) owner_.size(); ++s) {
         const int32_t o = owner_[(size_t) s];
-        if (o >= 0) res_[(size_t) ((s - nb) / ext_per_layer_) * n_expert_ + o] = -1;
+        if (o < 0) continue;
+        const size_t idx = (size_t) ((s - nb) / ext_per_layer_) * n_expert_ + o;
+        const int32_t phys = (int32_t) (s - nb);
+        if (phys < kept) prompt_slots_[idx] = phys;
+        res_[idx] = -1;
     }
     owner_.resize((size_t) nb);
     busy_.resize((size_t) nb);
-    ext_.close();
+    if (!kept) ext_.close();
     ext_cap_.clear();
     ext_per_layer_ = 0;
 }
@@ -888,6 +905,48 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
     return true;
 }
 
+bool ExpertTier::keep_for_prompt(uint64_t bytes, uint64_t free_bytes) {
+    if (!can_keep_for_prompt()) return false;
+    if (free_bytes < free_floor_) return false;
+    const uint64_t room = free_bytes - free_floor_;
+    int64_t keep = ext_.mapped_bytes();
+    if (room < bytes) {
+        if (!ext_.segmented() || bytes - room >= (uint64_t) keep) return false;
+        // shrink rounds up. Stop at the last boundary which actually releases the deficit.
+        keep = ext_.seg_start_below(keep - (int64_t) (bytes - room) + 1);
+        if (keep <= 0) return false;
+    }
+    shrink_ext(keep);
+    return keeping_for_prompt();
+}
+
+bool ExpertTier::open_extension(const std::vector<int64_t>& sizes, std::string& err) {
+    if (keeping_for_prompt()) {
+        // Replanning a different layout always drops the retained slots via lend_all().
+        const int64_t mapped = ext_.mapped_bytes();
+        if (!ext_.segmented() || ext_.grow(INT64_MAX, err)) {
+            const int64_t added = ext_.mapped_bytes() - mapped;
+            if (!added) return true;
+            const cudaError_t zero = cudaMemsetAsync(ext_.device_slot(0) + mapped, 0, (size_t) added, copy_stream_);
+            const cudaError_t ready = zero == cudaSuccess ? cudaStreamSynchronize(copy_stream_) : zero;
+            if (ready == cudaSuccess) return true;
+            err = std::string("clearing remapped expert slots: ") + cudaGetErrorString(ready);
+            tier_failed_ = true;
+            shrink();
+            return false;
+        }
+        // A partial remap cannot serve decode. Retry the ordinary cold open.
+        shrink();
+    }
+    if (s_.keep_prompt_copies && homes_.main && !homes_.file && !direct_vram_ssd_ && s_.lend_segment && vmm::supported()) {
+        ext_.set_segment_bytes((int64_t) s_.lend_segment);
+        if (ext_.open_sized(sizes, n_layers_, n_expert_, err, copy_stream_)) return true;
+        ext_.set_segment_bytes(0);
+        (void) cudaGetLastError();
+    }
+    return ext_.open_sized(sizes, n_layers_, n_expert_, err, copy_stream_);
+}
+
 void ExpertTier::grow_start() {
     if (ext_per_layer_ > 0 || ext_n_ < 1 || per_layer_ >= n_expert_ || !cache_.valid() || !base_ready()) return;
     const int64_t n = ext_n_;
@@ -911,7 +970,7 @@ void ExpertTier::grow_start() {
             for (int64_t s = 0; s < n; ++s) slot_bytes.push_back((int64_t) s_.layers[(size_t) l].blob_bytes);
     }
     std::string err;
-    if (!ext_.open_sized(slot_bytes, n_layers_, n_expert_, err, copy_stream_)) {
+    if (!open_extension(slot_bytes, err)) {
         basalt::log::warn(s_.area.c_str(), "VRAM expert tier cannot take back its %lld slots per layer beside the prompt workspaces: %s",
                           (long long) n, err.c_str());
         return;
@@ -921,10 +980,32 @@ void ExpertTier::grow_start() {
     ext_cap_ = any_tiered ? std::move(caps) : std::vector<uint64_t>{};
     owner_.resize((size_t) slot_total(), -1);
     busy_.resize((size_t) slot_total(), 0);
+    // Claim surviving slots before filling holes. Publish them only on bulk success,
+    // so a failed restore cannot leave a hit pointing into a released extension.
+    const bool retained = keeping_for_prompt();
+    if (retained) {
+        const int64_t nb = base_slots();
+        int reused = 0;
+        for (int l = 0; l < n_layers_; ++l) {
+            for (int e = 0; e < n_expert_; ++e) {
+                const size_t idx = (size_t) l * n_expert_ + e;
+                const int32_t phys = prompt_slots_[idx];
+                if (phys < 0 || phys / n != l || res_[idx] >= 0) continue;
+                const int32_t slot = (int32_t) (nb + phys);
+                if (owner_[slot] >= 0 || slot_cap(l, slot) < blob_bytes_at(l, e)) continue;
+                owner_[slot] = e;
+                busy_[slot] = 1;
+                bulk_pending_.push_back({l, e, slot});
+                ++reused;
+            }
+        }
+        prompt_slots_.clear();
+        basalt::log::info(s_.area.c_str(), "VRAM expert tier: %d copies stayed on the card through the prompt", reused);
+    }
     basalt::log::info(s_.area.c_str(), "VRAM expert tier %lld of %d experts per layer (%lld beside the prompt workspaces)",
                  (long long) (per_layer_ + n), n_expert_, (long long) per_layer_);
     if (direct_vram_ssd_) seed_direct_ext();
-    else if (recalled()) restore_enqueue(true);   // what a shrink or lend took off the card goes back first
+    else if (retained || recalled()) restore_enqueue(true);   // what a shrink or lend took off the card goes back first
     else seed_copies_enqueue(n, /*base_shares=*/false);
 }
 
@@ -949,6 +1030,7 @@ uint64_t ExpertTier::closed_wanted(uint64_t free_bytes) const {
     }
     if (ext_per_layer_ == 0 && ext_n_ > 0)
         closed += any_per_expert() ? tiered_ext_bytes(ext_n_) : (uint64_t) ext_n_ * one_each_;
+    if (keeping_for_prompt()) closed -= std::min(closed, (uint64_t) ext_.mapped_bytes());
     if (closed == 0) return 0;
     return closed + free_floor_ > free_bytes ? closed + free_floor_ - free_bytes : 0;
 }

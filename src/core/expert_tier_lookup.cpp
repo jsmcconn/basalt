@@ -252,6 +252,13 @@ ExpertTier::Source ExpertTier::locate(int layer, int e) const {
         r.dev = slot_ptr(s);
         return r;
     }
+    if (keeping_for_prompt()) {
+        const int32_t slot = prompt_slots_[(size_t) layer * n_expert_ + e];
+        if (slot >= 0) {
+            r.dev = ext_.device_slot(slot);
+            if (r.dev) return r;
+        }
+    }
     if (!peers_.empty()) r.peer = peer_blob(layer, e);
     if (!r.peer && pinned(layer, e)) r.pinned = blob_of(layer, e);
     return r;

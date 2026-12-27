@@ -138,6 +138,7 @@ struct ExpertTierSpec {
     /// The main card keeps its homes whatever room RAM has: for a model whose prompts stage the RAM experts on the card
     /// and never borrow its slots. False: where RAM is roomy the card holds copies only, which a long prompt borrows.
     bool keep_homes = false;
+    bool keep_prompt_copies = false;   ///< allow prompt reads from the mapped prefix of a RAM-backed extension
     /// Copies-only beside a second card: also hold in RAM the experts the second card homes that the card's copy slots
     /// take, within the free RAM the start saw, so every copy slot fills from RAM and a lend or a take-back restores it
     /// from RAM. False: only the experts no card homes are in RAM, and the copy slots past them stay empty. Needs
@@ -265,6 +266,11 @@ public:
     /// allocated); `grow` opens the planned slots beside the base arena again once they are free, with the experts a
     /// shrink or lend took off the card (most recently used first) and then the profile's ranked ones.
     void shrink();
+    bool can_keep_for_prompt() const {
+        return s_.keep_prompt_copies && homes_.main && !homes_.file && !direct_vram_ssd_ && ext_per_layer_ && !tier_failed_;
+    }
+    bool keep_for_prompt(uint64_t bytes, uint64_t free_bytes);
+    bool keeping_for_prompt() const { return !prompt_slots_.empty(); }
     void grow();
     /// Splits `grow` into async open/enqueue and final stream sync so multi-card callers can overlap cards.
     void grow_start();
@@ -642,6 +648,10 @@ private:
     void count_live();
     /// Moves the most recently used experts of each layer into its first keep[layer] base slots and clears the rest.
     void keep_hottest(const std::vector<int64_t>& keep, const uint8_t* save_end, int staged_layers);
+    // A retained extension has no decode slots until its full mapping has been restored.
+    std::vector<int32_t> prompt_slots_;   ///< [layer, expert] physical slot or -1
+    void shrink_ext(int64_t keep_bytes);
+    bool open_extension(const std::vector<int64_t>& sizes, std::string& err);
     core::ExpertCache ext_;                 ///< slots beside the base arena, open only while no prompt workspace is
     int64_t ext_per_layer_ = 0;             ///< slots each layer owns in `ext_`
     /// [ext slot] byte capacity of each ext_ slot when multi-class mixed-rate sizing is active (empty = uniform max_blob).

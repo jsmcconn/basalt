@@ -589,6 +589,8 @@ int main() {
             core::ExpertTierSpec sp;
             sp.area = "basalt test";
             sp.name = "mc-homes";
+            sp.keep_prompt_copies = true;
+            sp.lend_segment = core::vmm::granularity();
             sp.n_layers = kLayers;
             sp.n_expert = kExperts;
             sp.top_k = 4;
@@ -627,6 +629,40 @@ int main() {
                 int n_init = 0;
                 CHECK(verify_mixed(tier, mdata, mlayers, n_init));
                 CHECK(n_init == kLayers * kExperts);
+                // A shortened extension may end in the middle of a mixed-size slot.
+                // Check every exposed byte in the prefix and the complete mapping after return.
+                if (core::vmm::supported()) {
+                    CHECK(!tier.keep_for_prompt(UINT64_MAX, tier.free_floor()));
+                    for (uint64_t loan : {uint64_t{0}, sp.lend_segment}) {
+                        CHECK(tier.keep_for_prompt(loan, tier.free_floor()));
+                        CHECK(tier.keeping_for_prompt());
+                        int current = 0;
+                        CHECK(verify_mixed(tier, mdata, mlayers, current));
+                        CHECK(current > kLayers * nh);
+                        CHECK(loan ? current < n_init : current == n_init);
+                        tier.grow_start();
+                        CHECK(tier.grow_finish() && !tier.keeping_for_prompt());
+                        CHECK(verify_mixed(tier, mdata, mlayers, current));
+                        CHECK(current == n_init);
+                    }
+#if defined(BASALT_TEST_BULK_SYNC_FAILURE)
+                    CHECK(tier.keep_for_prompt(sp.lend_segment, tier.free_floor()));
+                    tier.grow_start();
+                    fail_bulk_sync = true;
+                    CHECK(!tier.grow_finish() && !fail_bulk_sync);
+                    int after_failure = 0;
+                    CHECK(verify_mixed(tier, mdata, mlayers, after_failure));
+                    CHECK(after_failure == kLayers * nh);
+                    tier.grow();
+                    CHECK(verify_mixed(tier, mdata, mlayers, after_failure) && after_failure == n_init);
+#endif
+                    CHECK(tier.keep_for_prompt(sp.lend_segment, tier.free_floor()));
+                    tier.lend_all();
+                    CHECK(!tier.keeping_for_prompt());
+                    tier.grow();
+                    int current = 0;
+                    CHECK(verify_mixed(tier, mdata, mlayers, current) && current == n_init);
+                }
                 tier.shrink();
                 tier.grow_start();
                 CHECK(tier.grow_finish());

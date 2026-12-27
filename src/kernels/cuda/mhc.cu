@@ -459,11 +459,12 @@ __global__ void hc_pre_kernel(const float* __restrict__ x, const float* __restri
 }
 
 // Stage: one float4 column of one token, all four destination streams.
-__device__ __forceinline__ void hc_post_col(const float* __restrict__ f, const float* __restrict__ x,
+__device__ __forceinline__ void hc_post_col(const float* __restrict__ f, const float* x,
                                             const float* __restrict__ coef, int n_embd, int i,
-                                            float* __restrict__ out) {
+                                            float* out) {
     const int n4 = n_embd >> 2;
     const float4 fv = reinterpret_cast<const float4*>(f)[i];
+    // Each thread owns all four streams of a column. Read them before any in-place writes.
     float4 xs[kHcMult];
 #pragma unroll
     for (int s = 0; s < kHcMult; ++s) xs[s] = reinterpret_cast<const float4*>(x)[(size_t) s * n4 + i];
@@ -481,8 +482,8 @@ __device__ __forceinline__ void hc_post_col(const float* __restrict__ f, const f
     }
 }
 
-__global__ void hc_post_kernel(const float* __restrict__ f, const float* __restrict__ x,
-                               const float* __restrict__ coef, int coef_stride, int n_embd, float* __restrict__ out) {
+__global__ void hc_post_kernel(const float* __restrict__ f, const float* x,
+                               const float* __restrict__ coef, int coef_stride, int n_embd, float* out) {
     const int t = blockIdx.y;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (n_embd >> 2)) return;

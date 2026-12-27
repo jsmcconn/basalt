@@ -184,6 +184,17 @@ int main() {
     {
         Dims flash = d;
         flash.n_expert = 384;
+        CHECK(home_workspace_bytes(flash, 8192, true) == workspace_bytes(flash, 8192));
+        Dims peer = flash;
+        peer.stq_dq_bytes = 256ull << 20;
+        for (int c : {256, 1024, 2048, 4096, 8192, 16384}) {
+            const uint64_t saved = (uint64_t) (5 * c - engram_scratch_rows(c)) * peer.n_embd * sizeof(float);
+            const uint64_t delta = home_workspace_bytes(peer, c, true) - workspace_bytes(peer, c);
+            CHECK(c == kHomeChunk ? delta > saved + (100ull << 20) : delta == saved);
+            CHECK(home_workspace_bytes(peer, c, true) >= workspace_bytes(peer, c));
+            CHECK(home_workspace_bytes(peer, c, false) == workspace_bytes(peer, c));
+        }
+        CHECK(home_workspace_bytes(peer, 16384, true) - workspace_bytes(peer, 16384) == (1280ull << 20));
         CHECK(stage_rows(6, 8192, 384) == 12288);
         CHECK(stage_rows(6, 4096, 384) == kStageRows);
         CHECK(stage_rows(6, 16384, 384) == kStageRows);

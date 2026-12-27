@@ -160,17 +160,31 @@ inline int64_t stage_rows(int64_t n_used, int chunk, int64_t experts = 0) {
 }
 
 /// Device bytes that do not: the expert launch buffers and the staged blobs, the attention's sub-chunk buffers.
-inline uint64_t fixed_bytes(const Dims& d, int chunk) {
-    const uint64_t R = (uint64_t) stage_rows(d.n_used, chunk, d.n_expert);
+inline uint64_t fixed_bytes_for_rows(const Dims& d, uint64_t R) {
     const uint64_t q8 = (uint64_t) d.n_embd * R * 36 / 32 + (uint64_t) d.n_ff_exp * R * 36 / 32;
     // STQ/EXL3 prefill stages one expert per ring slot (not kStageExperts=32 for MMQ), freeing ~960 MiB/card.
     const uint64_t stage_exp = d.stq_dq_bytes > 0 ? 1ull : (uint64_t) kStageExperts;
-    const int extra = engram_scratch_rows(chunk) - chunk;
-    return (uint64_t) extra * d.n_embd * sizeof(float) + q8 + R * (uint64_t) d.n_ff_exp * 8 + 2 * (d.expert_blob_bytes * stage_exp + R * 4) + d.attn_fixed_bytes +
+    return q8 + R * (uint64_t) d.n_ff_exp * 8 + 2 * (d.expert_blob_bytes * stage_exp + R * 4) + d.attn_fixed_bytes +
            d.stq_dq_bytes;
 }
 
+inline uint64_t fixed_bytes(const Dims& d, int chunk) {
+    const int extra = engram_scratch_rows(chunk) - chunk;
+    return (uint64_t) extra * d.n_embd * sizeof(float) +
+           fixed_bytes_for_rows(d, (uint64_t) stage_rows(d.n_used, chunk, d.n_expert));
+}
+
 inline uint64_t workspace_bytes(const Dims& d, int chunk) { return fixed_bytes(d, chunk) + per_token_bytes(d) * (uint64_t) chunk; }
+
+// Keep the two-card STQ home layout independent of prompt scratch reuse. Price permanent homes
+// against the full five-vector Engram output and standard staging rows. The saved storage then
+// remains available to rotating copies, including copies retained through short prompts.
+inline uint64_t home_workspace_bytes(const Dims& d, int chunk, bool peer_pair) {
+    if (!peer_pair || !d.stq_dq_bytes || d.n_expert != 384 || d.n_used != 6) return workspace_bytes(d, chunk);
+    const auto rows = (uint64_t) stage_rows(d.n_used, chunk);
+    const uint64_t full = per_token_bytes(d) + 4 * d.n_embd * sizeof(float);
+    return fixed_bytes_for_rows(d, rows) + full * (uint64_t) chunk;
+}
 
 /// Device bytes of the long chunks' staged groups of experts, ahead of their products.
 inline uint64_t ahead_bytes(const Dims& d) { return kAheadSlots * d.expert_blob_bytes * kStageExperts; }

@@ -550,8 +550,10 @@ core::ExpertTier::Reserve DsModel::tier_reserve(int card) const {
     r.caches = caches;
     // beside the homes a prompt keeps the full context's caches and a kHomeChunk chunk, and a shorter prompt (whose
     // caches are small) the largest chunk the context allows
-    const uint64_t prompt_room = std::max(caches + prefillp::workspace_bytes(d, prefillp::kHomeChunk),
-                                          prefillp::workspace_bytes(d, (int) std::min<int64_t>(prefillp::kMaxChunk, context())));
+    const bool peer_pair = gpus_.mode == program::GpuMode::Peer && gpus_.cards.size() == 2 && !gpus_.diag_same;
+    const int longest = (int) std::min<int64_t>(prefillp::kMaxChunk, context());
+    const uint64_t prompt_room = std::max(caches + prefillp::home_workspace_bytes(d, prefillp::kHomeChunk, peer_pair),
+                                          prefillp::home_workspace_bytes(d, longest, peer_pair));
     r.homes = prompt_room + prefillp::ahead_bytes(d) + prefillp::kMargin + mod_room + (card == 0 && pack_.vision.bytes ? kVisionRoom : 0);
     r.beside_homes = prefillp::workspace_bytes(d, prefillp::kShortChunk) + prefillp::kShortMargin;
     r.modules = mod_room;

@@ -150,9 +150,11 @@ void ExpertTier::mark_gap(cudaStream_t main) {
 
 void ExpertTier::issue_peer(int layer, int pieces, int gaps) {
     // Forced landings and the window drain finish partially submitted moves at full width.
-    const uint64_t whole = (rotates_peer() && home_swaps_) ? std::max<uint64_t>(fetch_scratch_max_blob_, core::policy::kPieceBytes) : core::policy::kPieceBytes;
+    const bool rotating = rotates_peer() && home_swaps_;
+    const uint64_t whole = rotating ? std::max<uint64_t>(fetch_scratch_max_blob_, core::policy::kPieceBytes)
+                                    : core::policy::kPieceBytes;
     uint64_t limit = whole, budget = UINT64_MAX;
-    if ((rotates_peer() && home_swaps_) && gaps > 0) {
+    if (rotating && gaps > 0) {
         uint64_t queued = 0;
         for (const PeerMove& m : peer_moves_) queued += (m.out_bytes - m.out_off) + (m.in_bytes - m.in_off);
         budget = core::policy::rotation_gap_bytes(queued, whole, gaps);

@@ -51,8 +51,9 @@ constexpr double kPlainSure = 1.5;
 
 }  // namespace
 
-DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_share, bool stabilize_width)
-    : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin), timed_(timed), stabilize_width_(timed && stabilize_width) {
+DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_share, bool stabilize_width, bool peer_costs)
+    : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin), timed_(timed), stabilize_width_(timed && stabilize_width),
+      peer_costs_(timed && peer_costs) {
     const double w = std::clamp(off_card_share * 2.5, 0.0, 1.0);
     shape_[0] = 0.0;
     shape_[1] = 1.0;
@@ -205,7 +206,17 @@ DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, int
 // recent measurements, so prefer the last measured width within 1.5%. Apply the same factor to the
 // early-stop bound, but keep lookup comparisons and reported timing estimates unbiased.
 double DraftPolicy::neural_rate(int t, double expected) const {
-    const double rate = expected / cost_ms(t);
+    double ms = cost_ms(t);
+    // The cache warms while different widths get their first measurements. The early
+    // relative costs can make another draft look almost free. Keep a quarter of that
+    // estimate and anchor the rest to the frequent two-row round on the STQ peer tier.
+    // This only prices neural candidates. Both window() and may_verify() see the
+    // same curve, independent of the current drafts. Lookup and timing stay raw.
+    if (peer_costs_ && t != 2 && t <= 8 && recent(2)) {
+        const double ratio = t == 1 ? 0.75 : 1.0 + 0.30 * (t - 2);
+        ms = 0.25 * ms + 0.75 * ratio * cost_ms(2);
+    }
+    const double rate = expected / ms;
     return stabilize_width_ && t <= 4 && round_ >= 8 && seen_[t] == round_ ? rate * 1.015 : rate;
 }
 

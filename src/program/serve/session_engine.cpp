@@ -31,8 +31,10 @@ int SessionRuntime::init_before_input() {
                            session().measured_rounds() && session().copy_drafts();
     lookup_prompt_rows = wide_solo && !o.reproducible;
     lookup_full_series = session().full_series_only();
-    policy.emplace(lookup, 0.03, timed, off_card, wide_solo);
-    bpolicy.emplace(lookup, 0.03, timed, off_card, wide_solo);
+    const bool peer_costs = session().peer_draft_costs() && off_card > 0.5;
+    if (timed && peer_costs) basalt::log::info("basalt serve", "timed draft widths use a two-row peer cost anchor");
+    policy.emplace(lookup, 0.03, timed, off_card, wide_solo, peer_costs);
+    bpolicy.emplace(lookup, 0.03, timed, off_card, wide_solo, peer_costs);
     if (lookup_on()) sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096, lookup_fill_cap());
     if (o.batch > 0) {
         bs.resize((size_t) o.batch);

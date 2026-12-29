@@ -210,6 +210,15 @@ reasoning. A genuinely empty block with no later boundary holds its answer until
 
 ## Drafting
 
+For timed eight-row DSpark windows on a two-card compact STQ peer layout
+with more than half the experts
+off card, a recent two-row time anchors neural draft comparisons. During warm-up
+the model can first measure different widths at different cache hit rates. The
+comparison keeps a quarter of the measured cost and uses three quarters of the
+two-row time scaled by 0.75 for one row or by 1 + 0.30 per extra row above two.
+A stale two-row measurement releases the anchor. Reproducible mode, lookup
+timings, the causal prefix rule and target verification stay unchanged.
+
 On when the pack has the DSpark drafter. One block pass drafts up to 5 tokens and states each one's chance of acceptance. Under
 unseeded stochastic sampling (`temperature > 0`, `top_k <= 64`), the drafter draws drafts stochastically from its own proposal
 distribution and verifies them with lossless rejection sampling against the target logits, raising acceptance on sampled prose

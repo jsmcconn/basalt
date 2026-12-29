@@ -191,6 +191,11 @@ public:
     void end_serving() override;
     std::vector<CardExperts> experts_by_card() const override;
     double off_card_expert_share() const override;
+    bool peer_draft_costs() const override {
+        if (max_window() != 8 || nc_ != 1) return false;
+        const auto* tier = tiers()[0];
+        return tier && tier->compact_peer_rotation();
+    }
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     std::string info_words() const override;
     size_t cells_bytes(int64_t positions) const override;

@@ -279,6 +279,8 @@ public:
     }
     /// Every second card, in block order (for work each card does once, such as loading kernel modules).
     const std::vector<std::unique_ptr<core::PeerExperts>>& peers() const { return peers_; }
+    /// A compact rotating peer backed by exchangeable pinned homes.
+    bool compact_peer_rotation() const { return rotates_peer() && home_swaps_; }
     /// Index into `peers()` for `layer`, or -1 without peers.
     int peer_card_index(int layer) const { return peers_.empty() ? -1 : layer_card_[(size_t) layer]; }
     /// The second card holding (layer, e) now (an index into peers()), or -1 when none does. With split homes it differs

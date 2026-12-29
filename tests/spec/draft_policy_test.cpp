@@ -183,13 +183,67 @@ int run_draft_policy_test() {
         p.observe_cost(1, 0.0);
         check(p.window(&above, 1) == 2, "a round without a timing clears the preference");
     }
+    {
+        DraftPolicy p(8, 0.03, true, 0.9, false, true), raw(8);
+        DraftPolicy fixed(8, 0.03, false, 0.9, false, true), ref(8, 0.03, false);
+        // As the tier warms, later measurements can make the fourth row look almost free.
+        for (auto* policy : {&p, &raw, &fixed, &ref}) {
+            policy->observe_cost(1, 54.8);
+            policy->observe_cost(2, 63.3);
+            policy->observe_cost(3, 60.1);
+            policy->observe_cost(3, 46.0);
+            policy->observe_cost(4, 45.0);
+        }
+        const float weak[] = {0.7f, 0.42f, 0.50f}, strong[] = {0.99f, 0.99f, 0.99f};
+        check(raw.window(weak, 3) > p.window(weak, 3) && p.window(weak, 3) == 2, "peer costs trim an underpriced weak chain");
+        check(p.window(strong, 3) == 4, "confident peer drafts still fill the window");
+        check(fixed.window(weak, 3) == ref.window(weak, 3), "untimed peer picks are unchanged");
+        check(p.cost_ms(4) == raw.cost_ms(4), "peer comparison leaves measured costs alone");
+        const float a[] = {0.7f, 0.1f, 0.1f}, b[] = {0.7f, 0.1f, 1.0f};
+        check(p.window(a, 3, true) == p.window(b, 3, true) && p.window(a, 3, true) == 2,
+              "sampled peer drafts stop at the first losing prefix");
+    }
+    {
+        // Width eight, including sampled continuations and non-monotone timing estimates.
+        DraftPolicy p(8, 0.03, true, 0.9, false, true), raw(8);
+        std::mt19937 rng(1729);
+        std::uniform_real_distribution<float> u(0.0f, 1.0f);
+        bool safe = true, prefix = true, expired = true;
+        for (int i = 0; i < 2048; ++i) {
+            const int t = 1 + i % 8;
+            const double ms = 14.0 + 6.0 * t + 35.0 * u(rng);
+            p.observe_cost(t, ms);
+            raw.observe_cost(t, ms);
+            float ch[7], hi[7];
+            for (float& v : ch) v = u(rng);
+            for (int j = 0; j < 7; ++j) {
+                std::copy(ch, ch + j + 1, hi);
+                std::fill(hi + j + 1, hi + 7, 1.0f);
+                if (!p.may_verify(ch, j, 7)) safe &= p.window(hi, 7) == p.window(ch, j);
+                const int cut = p.window(ch, j + 1, true);
+                if (j < 5 && cut <= j + 1) prefix &= p.window_with_tail(hi, 5, 7) == cut;
+            }
+        }
+        for (int i = 0; i < 65; ++i) {
+            p.observe_cost(3, 32.0);
+            raw.observe_cost(3, 32.0);
+        }
+        for (int i = 0; i < 512; ++i) {
+            float ch[7];
+            for (float& v : ch) v = u(rng);
+            expired &= p.window(ch, 7) == raw.window(ch, 7) &&
+                       p.window_with_tail(ch, 5, 7) == raw.window_with_tail(ch, 5, 7);
+        }
+        check(safe && prefix, "peer pricing respects early stops and causal prefixes through width eight");
+        check(expired, "a stale two-row measurement releases the peer timing anchor");
+    }
     {   // may_verify: a draft it rules out is in no window of any later chances, and stopping there keeps the window
         std::mt19937 rng(11);
         std::uniform_real_distribution<float> u(0.0f, 1.0f);
         bool sound = true, same = true;
         int stops = 0, asked = 0;
-        for (int pass = 0; pass < 40; ++pass) {
-            DraftPolicy p(6);
+        for (int pass = 0; pass < 80; ++pass) {
+            DraftPolicy p(6, 0.03, true, 1.0, false, pass >= 40);
             const double row = 1.0 + 6.0 * u(rng);   // ms a row on top of a 15 ms round
             for (int i = 0; i < 30 + pass * 7; ++i) {
                 float ch[5];

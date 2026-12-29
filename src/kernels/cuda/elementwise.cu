@@ -218,6 +218,28 @@ void wait_word(const uint32_t* word, uint32_t value, void* stream) {
     check_launch("wait_word");
 }
 
+// Read only. A block-local volatile sink prevents dead load elimination.
+// The following projection uses its usual pointer and its original arithmetic.
+__global__ void warm_projection_kernel(const uint8_t* p, uint64_t n) {
+#if __CUDA_ARCH__ >= 1200
+    __shared__ volatile uint32_t sink[256];
+    unsigned long long fold = 0;
+    for (uint64_t i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
+        unsigned long long a, b, c, d;
+        asm volatile("ld.global.L2::evict_last.v4.b64 {%0,%1,%2,%3}, [%4];"
+                     : "=l"(a), "=l"(b), "=l"(c), "=l"(d) : "l"(p + i * 32) : "memory");
+        fold ^= a ^ b ^ c ^ d;
+    }
+    sink[threadIdx.x] = (uint32_t) fold;
+#endif
+}
+
+void warm_projection(const void* weights, uint64_t bytes, void* stream) {
+    if (!weights || ((uintptr_t) weights & 31) != 0 || bytes < 32) return;
+    warm_projection_kernel<<<1024, 256, 0, (cudaStream_t) stream>>>((const uint8_t*) weights, bytes / 32);
+    check_launch("warm_projection");
+}
+
 __global__ void wait_flag_ge_kernel(const volatile uint32_t* flag, uint32_t value, unsigned long long* abort) {
     if (abort != nullptr) host_wait([&] { return *flag >= value; }, abort, 1u);
     else while (*flag < value) spin_pause();

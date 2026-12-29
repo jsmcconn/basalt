@@ -91,6 +91,9 @@ void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, const uint32_t
 /// Holds the stream until *word (mapped host memory or peer-signaled device memory) equals `value`, with
 /// system-scope acquire ordering so writes issued before the word are visible to work queued after it.
 void wait_word(const uint32_t* word, uint32_t value, void* stream);
+
+/// Touch aligned, complete cache lines of an immutable projection while the tier waits.
+void warm_projection(const void* weights, uint64_t bytes, void* stream);
 /// Spin until *flag >= value (a mapped host flag).  The value is fixed at capture, so several rings can be
 /// outstanding at once (the split verify window keeps two).
 /// `abort` (wait_abort_device_word()): the wait gives up through that word (host_wait.cuh), for a caller that reads

@@ -263,6 +263,14 @@ bool KernelOps::routed_shared_window(int il, int T, const float* w, float* out, 
             if (n_fetched) tier_->release_fetch(st);
             return false;
         }
+        // A remote fetch or CPU run already holds the sum. Touch only the next dense
+        // query projection on this same device while the cold experts are in flight.
+        if (T > 1 && shared_out && il + 1 < g_.n_layers && (n_fetched || shares.cpu) &&
+            tier_->compact_peer_rotation() && tier_->peer_for(tl + 1) == peer && peer) {
+            const auto* q = m_.tensor(il + 1, "attn_q_b.weight");
+            if (q && q->device == dev_ && q->bytes <= (64ull << 20))
+                kernels::warm_projection(q->ptr, q->bytes, stream);
+        }
         if (n_fetched) {
             if (!tier_->await_fetch(st, err)) return false;
             const bool ok = dispatch_v8(true, ex_plan2_);

@@ -28,7 +28,7 @@ void check_rotation(basalt::core::ExpertTierSpec sp, float* h_rows, const std::v
     sp.lend_segment = 0;
     sp.admit_margin = 12;
     sp.victim_half_life = 256;
-    sp.peer_rotation = {64, 3, 18};
+    sp.peer_rotation = {128, 3, 18};
     sp.peer_reserve_mib = (int) (f1_mib - (mixed ? 25 : 15));
     sp.gpus.mode = program::GpuMode::Peer;
     sp.gpus.cards.resize(2);
@@ -61,6 +61,8 @@ void check_rotation(basalt::core::ExpertTierSpec sp, float* h_rows, const std::v
     if (homes < 1 || homes >= experts - 8) return;
     std::vector<uint8_t> buf(L_xl.bytes);
     for (int pass = 0; pass < 8; ++pass) {
+        // Cross the first aging boundary with live homes and repeat every byte check.
+        if (pass == 4) tp.begin_token(116);
         std::vector<int32_t> incoming(layers);
         for (int l = 0; l < layers; ++l) {
             int e = 0;

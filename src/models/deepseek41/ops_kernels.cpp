@@ -609,13 +609,15 @@ core::ExpertTier::Reserve DsModel::tier_reserve(int card) const {
     r.caches = caches;
     // beside the homes a prompt keeps the full context's caches and a kHomeChunk chunk, and a shorter prompt (whose
     // caches are small) the largest chunk the context allows
-    const uint64_t prompt_room = std::max(caches + prefillp::workspace_bytes(d, prefillp::kHomeChunk),
-                                          prefillp::workspace_bytes(d, (int) std::min<int64_t>(prefillp::kMaxChunk, context())));
+    const bool peer_pair = gpus_.mode == program::GpuMode::Peer && gpus_.cards.size() == 2 && !gpus_.diag_same;
+    const int longest = (int) std::min<int64_t>(prefillp::kMaxChunk, context());
+    const uint64_t prompt_room = std::max(caches + prefillp::home_prompt_bytes(d, prefillp::kHomeChunk, peer_pair),
+                                          prefillp::home_prompt_bytes(d, longest, peer_pair));
     // the projector's room rides on vision being on as well as the pack carrying one: with vision off the
     // encoder holds no memory of its own at rest -- its image buffers open with the flag alone -- so the homes take
     // the room back and a text-only start plans what it always planned minus the room.
     const uint64_t vision_term = vision_room(card, pack_.vision.bytes, tiers_.vision);
-    r.homes = prompt_room + prefillp::ahead_bytes(d) + prefillp::kMargin + mod_room + vision_term;
+    r.homes = prompt_room + prefillp::kMargin + mod_room + vision_term;
     r.beside_homes = prefillp::workspace_bytes(d, prefillp::kShortChunk) + prefillp::kShortMargin;
     r.modules = mod_room;
     return r;

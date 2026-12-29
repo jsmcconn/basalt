@@ -127,6 +127,21 @@ static void prompt_embeddings() {
 }
 
 int main() {
+    {
+        Dims flash;
+        flash.n_embd = 5120;
+        flash.n_ff_exp = 2304;
+        flash.n_expert = 384;
+        flash.n_used = 6;
+        flash.native_experts = false;
+        flash.expert_blob_bytes = 12ull << 20;
+        flash.stq_dq_bytes = 128ull << 20;
+        CHECK(home_prompt_bytes(flash, kHomeChunk, false) == workspace_bytes(flash, kHomeChunk));
+        CHECK(home_prompt_bytes(flash, kHomeChunk, true) >
+              workspace_bytes(flash, kHomeChunk) + kAheadSlots * kStageExperts * flash.expert_blob_bytes);
+        flash.n_expert = 256;
+        CHECK(home_prompt_bytes(flash, kHomeChunk, true) == workspace_bytes(flash, kHomeChunk));
+    }
     prompt_embeddings();
     early_experts();
     constexpr uint64_t GiB = 1ull << 30;

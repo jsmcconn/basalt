@@ -194,7 +194,7 @@ uint64_t ExpertTier::plan_home_swaps(bool any_per_expert, uint64_t base_ram_byte
             for (const uint64_t b : swap_sizes(l)) swap_ram_bytes += b;
     home_swaps_ = swap_ram_bytes > base_ram_bytes && swap_ram_bytes <= swap_ram_room;
     if (home_swaps_) {
-        if (homes_.main > 0) basalt::log::info(s_.area.c_str(), "the main card's homes follow use");
+        if (homes_.main > 0 && !rotates_peer()) basalt::log::info(s_.area.c_str(), "the main card's homes follow use");
         if (rotates_peer())
             basalt::log::info(s_.area.c_str(), "peer rotation: %d rows, lead %d, protect %d windows",
                               s_.peer_rotation.half_life, s_.peer_rotation.min_lead, s_.peer_rotation.protect_windows);

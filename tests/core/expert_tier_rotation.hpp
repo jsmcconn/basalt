@@ -77,7 +77,7 @@ void check_rotation(basalt::core::ExpertTierSpec sp, float* h_rows, const std::v
                 CHECK(tp.lookup(l, incoming.data() + l, 1, lk, err));
                 CHECK(!lk.dev[0] && !lk.peer[0] && lk.host[0]);
                 tp.promote(l, lk);
-                tp.pump(-1, 3);
+                tp.pump_decode(l, 3);
             }
         }
         tp.settle();

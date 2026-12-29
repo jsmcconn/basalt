@@ -231,6 +231,7 @@ public:
     /// With layer >= 0, first issue and land that layer's copies before lookup.
     void mark_gap(cudaStream_t main);
     void pump(int layer, int pieces);
+    void pump_decode(int layer, int pieces);
     /// Issue queued copies after ev on any card. Callers with their own placement tables settle them later.
     void issue_after(int layer, cudaEvent_t ev);
     void issue_after_layers(int layer_lo, int layer_hi, cudaEvent_t ev);
@@ -432,8 +433,8 @@ private:
     /// Issues what is left of `layer`'s queued copies (>= 0), then up to `pieces` pieces of the others, oldest first:
     /// the main card's and the second card's.
     void issue(int layer, int pieces);
-    void issue_range(int layer_lo, int layer_hi, int pieces);
-    void issue_peer(int layer, int pieces);
+    void issue_range(int layer_lo, int layer_hi, int pieces, int peer_gaps = 0);
+    void issue_peer(int layer, int pieces, int gaps = 0);
     /// The copies queued for `layer` (or every layer) land: the experts take their places.
     void land(int layer);
     void land_all();

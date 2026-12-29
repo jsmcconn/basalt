@@ -271,16 +271,18 @@ inline Place place_of_rank(const Homes& h, int copies, int r, double peer_share 
     return r < h.main + h.peer + h.ram ? Place::Ram : Place::File;
 }
 
-/// Distinct expert sizes found among both the start's main-card homes and its RAM experts of a per-expert layer
-/// (ordered by first appearance in RAM), following `place_of_rank(h, 0, r)` so peer-card homes are skipped.
+/// Distinct widths shared by RAM experts and the device homes allowed to swap with them.
 template <class SizeAtRank>
-inline std::vector<uint64_t> swap_sizes_of_ranks(const Homes& h, int n_expert, SizeAtRank size_at_rank) {
+inline std::vector<uint64_t> swap_sizes_of_ranks(const Homes& h, int n_expert, SizeAtRank size_at_rank,
+                                                 bool with_peer = false, int lead = 0) {
     std::vector<uint64_t> homes, both;
-    if (h.main <= 0 || h.ram <= 0) return both;
-    for (int r = 0; r < n_expert; ++r)
-        if (place_of_rank(h, 0, r) == Place::Main) homes.push_back(size_at_rank(r));
+    if ((h.main <= 0 && (!with_peer || h.peer <= 0)) || h.ram <= 0) return both;
     for (int r = 0; r < n_expert; ++r) {
-        if (place_of_rank(h, 0, r) != Place::Ram) continue;
+        const Place place = place_of_rank(h, lead, r);
+        if (place == Place::Main || (with_peer && place == Place::Peer)) homes.push_back(size_at_rank(r));
+    }
+    for (int r = 0; r < n_expert; ++r) {
+        if (place_of_rank(h, lead, r) != Place::Ram) continue;
         const uint64_t b = size_at_rank(r);
         if (std::find(homes.begin(), homes.end(), b) != homes.end() &&
             std::find(both.begin(), both.end(), b) == both.end())

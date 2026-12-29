@@ -582,6 +582,8 @@ private:
     /// Least-used idle peer slot in `layer` (global slot index, or -1 if every slot is in use this tick).
     int32_t oldest_peer_slot(int layer, uint64_t& best_stamp, uint16_t& best_looks) const;
     /// Moves (layer, e) into the second card when peer promotion beats the main card by age, bandwidth, and load.
+    bool rotates_peer() const { return peer_compact_ && s_.peer_rotation.half_life > 0; }
+    int32_t compact_peer_victim(int layer, int expert, uint64_t bytes) const;
     bool move_to_peer(int layer, int e, const uint8_t* src);
     /// Background swap of one hot expert across main and peer when `layer` has sustained load skew.
     void rebalance_peer(int layer, const int32_t* ids, int k);

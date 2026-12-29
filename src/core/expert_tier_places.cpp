@@ -178,21 +178,27 @@ int32_t ExpertTier::take_home_place(int layer, int incoming_e, uint64_t need_byt
 
 std::vector<uint64_t> ExpertTier::swap_sizes(int layer) const {
     return core::policy::swap_sizes_of_ranks(
-        homes_, n_expert_, [&](int r) { return blob_bytes_at(layer, ranked(layer, r)); });
+        homes_, n_expert_, [&](int r) { return blob_bytes_at(layer, ranked(layer, r)); },
+        rotates_peer(), rotates_peer() && homes_.main == 0 ? (int) base_n(layer) : 0);
 }
 
 uint64_t ExpertTier::plan_home_swaps(bool any_per_expert, uint64_t base_ram_bytes, uint64_t swap_ram_room) {
     home_swaps_ = false;
     const bool may_swap =
-        any_per_expert && homes_.ram > 0 && homes_.file == 0 && homes_.main > 0 && !split_stage() && !s_.diag_tier_frozen;
+        any_per_expert && homes_.ram > 0 && homes_.file == 0 && (homes_.main > 0 || rotates_peer()) &&
+        !split_stage() && !s_.diag_tier_frozen;
     if (!may_swap) return base_ram_bytes;
     uint64_t swap_ram_bytes = base_ram_bytes;
     for (int l = 0; l < n_layers_; ++l)
         if (has_per_expert(l))
             for (const uint64_t b : swap_sizes(l)) swap_ram_bytes += b;
     home_swaps_ = swap_ram_bytes > base_ram_bytes && swap_ram_bytes <= swap_ram_room;
-    if (home_swaps_)
-        basalt::log::info(s_.area.c_str(), "the main card's homes follow use");
+    if (home_swaps_) {
+        if (homes_.main > 0) basalt::log::info(s_.area.c_str(), "the main card's homes follow use");
+        if (rotates_peer())
+            basalt::log::info(s_.area.c_str(), "peer rotation: %d rows, lead %d, protect %d windows",
+                              s_.peer_rotation.half_life, s_.peer_rotation.min_lead, s_.peer_rotation.protect_windows);
+    }
     else if (swap_ram_bytes == base_ram_bytes)
         basalt::log::warn(s_.area.c_str(),
                           "the main card's homes in layers with per-expert sizes stay fixed, which slows decode: "

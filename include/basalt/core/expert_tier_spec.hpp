@@ -101,6 +101,12 @@ struct ExpertTierSpec {
     /// counts, hits too, and the counts halve every N tokens), the one used longest ago among equals: an expert that recurs
     /// over hundreds of tokens keeps its slot through a run of experts that come once.
     int victim_half_life = 0;
+    /// Exchanges with RAM in a compact peer tier require an older, less-used home of the same width.
+    struct PeerRotation {
+        int half_life = 0;
+        int min_lead = 0;
+        int protect_windows = 0;
+    } peer_rotation;
     /// The main card's copies per layer in these proportions (one weight per layer; core::policy::layer_slots spreads the
     /// same total), for a model whose layers miss at different rates. Empty: every layer the same, the way the first model
     /// ran them. Main card homes are always the same in every layer.

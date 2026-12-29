@@ -314,6 +314,8 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     }));
     s.claims_per_row = kClaimsPerRow;
     s.victim_half_life = kVictimHalfLife;
+    if (all_stq && gpus_.mode == program::GpuMode::Peer && gpus_.cards.size() == 2 && !gpus_.diag_same)
+        s.peer_rotation = {64, 3, 18};
     s.admit_margin = kAdmitMargin;
     s.lend_segment = 128ull << 20;
     if (g.n_layers == 40 && s.n_expert == 384 && lo >= 0 && n > 0 && lo + n <= 40)

@@ -195,31 +195,61 @@ int32_t ExpertTier::oldest_peer_slot(int layer, uint64_t& best_stamp, uint16_t& 
     return slot;
 }
 
+int32_t ExpertTier::compact_peer_victim(int layer, int expert, uint64_t bytes) const {
+    if (!home_swaps_ || looks_.empty() ||
+        std::any_of(peer_moves_.begin(), peer_moves_.end(), [layer](const auto& m) { return m.layer == layer; }))
+        return -1;
+    const auto& policy = s_.peer_rotation;
+    const size_t base = (size_t) layer * n_expert_;
+    int lowest = looks_[base + expert] - policy.min_lead;
+    const uint64_t age = (uint64_t) n_layers_ * policy.protect_windows;
+    uint64_t oldest = ~0ull;
+    int32_t slot = -1;
+    for (int64_t s = (int64_t) layer * homes_.peer; s < (int64_t) (layer + 1) * homes_.peer; ++s) {
+        const int out = peer_owner_[(size_t) s];
+        if (out < 0 || blob_bytes_at(layer, out) != bytes) continue;
+        const size_t idx = base + out;
+        const uint64_t last = stamp_[idx];
+        if (last == tick_ || (last && tick_ - last < age)) continue;
+        const int count = looks_[idx];
+        if (count < lowest || (count == lowest && last < oldest)) {
+            lowest = count;
+            oldest = last;
+            slot = (int32_t) s;
+        }
+    }
+    return slot;
+}
+
 bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
-    if (homes_.peer == 0 || exact_places(layer) || (peer_compact_ && has_per_expert(layer)) ||
+    const bool rotating = rotates_peer() && exact_places(layer);
+    if (homes_.peer == 0 || (!rotating && (exact_places(layer) || (peer_compact_ && has_per_expert(layer)))) ||
         (tiered_ram(layer) ? max_home_place_cap(layer) == 0 : free_places_[(size_t) layer].empty()))
         return false;
+    const uint64_t in_bytes = blob_bytes_at(layer, e);
     uint64_t oldest = ~0ull;
     uint16_t best_looks = 0;
-    const int32_t slot = oldest_peer_slot(layer, oldest, best_looks);
+    const int32_t slot = rotating ? compact_peer_victim(layer, e, in_bytes)
+                                  : oldest_peer_slot(layer, oldest, best_looks);
     if (slot < 0) return false;
-    uint64_t on_main = ~0ull;
-    const uint64_t need = blob_bytes_at(layer, e);
-    const int32_t main_slot = oldest_slot(layer, /*homes_too=*/true, on_main, need);
-    const bool has_main = main_slot >= 0 && on_main != tick_;
-    if (has_main && owner_[(size_t) main_slot] < 0) return false;   // fill a free main slot before evicting a peer home
-    double main_gbps = 0.0, peer_gbps = 0.0;
-    const bool uniform = !has_per_expert(layer);
-    if (uniform) peer_bandwidths(layer, main_gbps, peer_gbps);
-    const float em = ema_main_.empty() ? 0.0f : ema_main_[(size_t) layer];
-    const float ep = ema_peer_.empty() ? 0.0f : ema_peer_[(size_t) layer];
-    if (!core::policy::prefer_peer_promotion(oldest, on_main, has_main, main_gbps, peer_gbps, em, ep, uniform))
-        return false;
     const size_t base = (size_t) layer * n_expert_;
-    if (s_.admit_margin > 0 && vram_by_use() && (int) looks_[base + e] < (int) best_looks + s_.admit_margin)
-        return false;
+    if (!rotating) {
+        uint64_t on_main = ~0ull;
+        const uint64_t need = blob_bytes_at(layer, e);
+        const int32_t main_slot = oldest_slot(layer, /*homes_too=*/true, on_main, need);
+        const bool has_main = main_slot >= 0 && on_main != tick_;
+        if (has_main && owner_[(size_t) main_slot] < 0) return false;   // fill a free main slot before evicting a peer home
+        double main_gbps = 0.0, peer_gbps = 0.0;
+        const bool uniform = !has_per_expert(layer);
+        if (uniform) peer_bandwidths(layer, main_gbps, peer_gbps);
+        const float em = ema_main_.empty() ? 0.0f : ema_main_[(size_t) layer];
+        const float ep = ema_peer_.empty() ? 0.0f : ema_peer_[(size_t) layer];
+        if (!core::policy::prefer_peer_promotion(oldest, on_main, has_main, main_gbps, peer_gbps, em, ep, uniform))
+            return false;
+        if (s_.admit_margin > 0 && vram_by_use() && (int) looks_[base + e] < (int) best_looks + s_.admit_margin)
+            return false;
+    }
     const int32_t out_e = peer_owner_[(size_t) slot];
-    const uint64_t in_bytes = blob_bytes_at(layer, e);
     const uint64_t out_bytes = out_e >= 0 ? blob_bytes_at(layer, out_e) : s_.layers[(size_t) layer].blob_bytes;
     const int32_t place = take_home_place(layer, e, out_bytes);
     if (place < 0) return false;   // nowhere for the peer's home to go: it stays

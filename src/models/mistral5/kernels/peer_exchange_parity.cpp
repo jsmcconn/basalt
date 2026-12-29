@@ -284,6 +284,8 @@ void test_peer_return() {
                     cudaSetDevice(0);
                     cudaMemset(back, 0xab, (size_t) kPeerPairs * width * 4);
                     cudaMemset(done, 0, 8);
+                    // The peer's stream may write these buffers as soon as the first kernel starts.
+                    expect(cudaStreamSynchronize(nullptr) == cudaSuccess, "peer return: main target reset finished");
                     cudaSetDevice(1);
                     ++count;
                     cudaMemcpy(last, &count, 8, cudaMemcpyHostToDevice);
@@ -336,6 +338,7 @@ void test_peer_return() {
             cudaSetDevice(0);
             cudaMemset(back, 0xab, (size_t) kPeerPairs * width * 4);
             cudaMemset(done, 0, 8);
+            expect(cudaStreamSynchronize(nullptr) == cudaSuccess, "peer return: main target reset finished");
             cudaSetDevice(1);
             ++count;
             cudaMemcpy(last, &count, 8, cudaMemcpyHostToDevice);
